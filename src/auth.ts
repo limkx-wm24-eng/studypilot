@@ -5,7 +5,8 @@ import { type Database, type DbRow, type DbValue } from './db.js';
 import { createMailer, emailEnabled, EMAIL_UNAVAILABLE, type Mailer } from './mailer.js';
 import { calendarDate, singleLineText } from './validation.js';
 import { passwords, needsPasswordUpgrade, type PasswordService } from './passwords.js';
-import { LoginLimits } from './loginLimits.js';
+import { LoginLimits, type LoginLimiter } from './loginLimits.js';
+import { AbuseUnavailable } from './abuseStore.js';
 import { clientIdentity } from './ingress.js';
 export { hashPassword, checkPassword } from './passwords.js';
 
@@ -105,12 +106,12 @@ export const makeRequireUser = (db: Database) => async (req: Request, res: Respo
 export function authRoutes(
   app: Express,
   db: Database,
-  options: { mailer?: Mailer; passwords?: PasswordService } = {},
+  options: { mailer?: Mailer; passwords?: PasswordService; loginLimits?: LoginLimiter } = {},
   failures: AuthFailureStore = new InMemoryAuthFailureStore(),
 ) {
   const mailer = options.mailer ?? createMailer();
   const passwordService = options.passwords ?? passwords;
-  const loginLimits = new LoginLimits();
+  const loginLimits = options.loginLimits ?? new LoginLimits(db);
   const consumptionLimits = new Map<string, number[]>();
   const limitConsumption: import('express').RequestHandler = (req, res, next) => {
     const now = Date.now();
@@ -127,10 +128,10 @@ export function authRoutes(
     next();
   };
   const requireUser = makeRequireUser(db);
-  const getUser = async (id: string) => toUser((await db.get('SELECT * FROM users WHERE id = ?', [id]))!);
-  const getProfile = async (id: string) => {
-    const user = await getUser(id);
-    const pending = await db.get(
+  const getUser = async (id: string, database = db) => toUser((await database.get('SELECT * FROM users WHERE id = ?', [id]))!);
+  const getProfile = async (id: string, database = db) => {
+    const user = await getUser(id, database);
+    const pending = await database.get(
       "SELECT new_email FROM auth_tokens WHERE user_id = ? AND purpose = 'change_email' AND used_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
       [id, Date.now()],
     );
@@ -405,32 +406,50 @@ export function authRoutes(
   app.post('/api/auth/login', async (req, res) => {
     const email = getAttemptEmail(req.body);
     const ip = getClientIp(req);
-    const ticket = loginLimits.begin(email, ip);
+    const ticket = await loginLimits.begin(email, ip);
     const reject = (retryAfter?: number) => {
       if (retryAfter !== undefined) res.set('Retry-After', String(retryAfter));
       res.status(retryAfter === undefined ? 401 : 429).json({ error: retryAfter === undefined ? 'Invalid email or password' : 'Too many failed authentication attempts. Try again later.' });
     };
     if ('retryAfter' in ticket) return reject(ticket.retryAfter);
+    let settled = false;
     try {
       const parsed = loginBody.safeParse(req.body);
-      const row = parsed.success ? await db.get('SELECT * FROM users WHERE email = ?', [parsed.data.email]) : undefined;
+      const row = parsed.success ? await db.transaction(tx => tx.get('SELECT * FROM users WHERE email = ?', [parsed.data.email]), { timeoutMs: 2_000 })
+        .catch(() => { throw new AbuseUnavailable(); }) : undefined;
       const originalHash = row ? String(row.password_hash) : undefined;
       const passwordMatches = parsed.success && await passwordService.verifyLogin(parsed.data.password, originalHash);
-      if (!parsed.success || !row || !passwordMatches) return reject(ticket.finish(false));
+      if (!parsed.success || !row || !passwordMatches) {
+        const completion = await ticket.finish('incorrect'); settled = true;
+        if (!completion.accepted) throw new AbuseUnavailable();
+        return reject(completion.retryAfter);
+      }
+      if (res.destroyed || req.aborted) {
+        await ticket.finish('cancelled'); settled = true;
+        throw new AbuseUnavailable();
+      }
       // Verification releases its permit before a separate upgrade acquires one.
       const nextHash = needsPasswordUpgrade(originalHash!) ? await passwordService.hash(parsed.data.password) : originalHash!;
-      const setCookie = await db.transaction(async (transaction) => {
+      const completed = await ticket.commit(async (transaction) => {
+        if (res.destroyed || req.aborted) throw new AbuseUnavailable();
         const matched = await transaction.run('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?', [nextHash, row.id as string, originalHash!]);
-        if (!matched.changes) return undefined;
+        if (!matched.changes) return { authenticated: false };
         // The row lock and session insert make a concurrent reset either precede
         // this login (which fails) or follow it (revoking this session too).
-        return startSession(res, String(row.id), parsed.data.rememberMe, transaction);
+        const profile = await getProfile(String(row.id), transaction);
+        const setCookie = await startSession(res, String(row.id), parsed.data.rememberMe, transaction);
+        return { authenticated: true, value: { setCookie, profile } };
       });
-      if (!setCookie) return reject(ticket.finish(false));
-      setCookie();
-      ticket.finish(true);
-      res.json(await getProfile(String(row.id)));
-    } finally { ticket.finish(false, false); }
+      settled = true;
+      if (!completed.accepted) throw new AbuseUnavailable();
+      if (!completed.value) return reject(completed.retryAfter);
+      completed.value.setCookie();
+      res.json(completed.value.profile);
+    } finally {
+      // Cancellation/infrastructure errors are not incorrect credentials. If
+      // release itself fails, the persisted lease remains conservative.
+      if (!settled) await ticket.finish(res.destroyed || req.aborted ? 'cancelled' : 'infrastructure');
+    }
   });
 
   app.post('/api/auth/logout', async (req, res) => {

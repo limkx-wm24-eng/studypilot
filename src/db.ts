@@ -5,17 +5,20 @@ import { Pool, type PoolClient } from 'pg';
 
 export type DbValue = SQLInputValue;
 export type DbRow = Record<string, unknown>;
+export type TransactionOptions = { timeoutMs: number };
 
 export interface Database {
+  readonly dialect?: 'sqlite' | 'postgres';
   all<T extends DbRow = DbRow>(sql: string, values?: readonly DbValue[]): Promise<T[]>;
   get<T extends DbRow = DbRow>(sql: string, values?: readonly DbValue[]): Promise<T | undefined>;
   run(sql: string, values?: readonly DbValue[]): Promise<{ changes: number }>;
   exec(sql: string): Promise<void>;
-  transaction<T>(operation: (db: Database) => Promise<T>): Promise<T>;
+  transaction<T>(operation: (db: Database) => Promise<T>, options?: TransactionOptions): Promise<T>;
   close(): Promise<void>;
 }
 
 class SqliteDatabase implements Database {
+  readonly dialect = 'sqlite' as const;
   private transactionTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly db: DatabaseSync) {}
@@ -40,12 +43,15 @@ class SqliteDatabase implements Database {
     this.db.exec(sql);
   }
 
-  async transaction<T>(operation: (db: Database) => Promise<T>): Promise<T> {
+  async transaction<T>(operation: (db: Database) => Promise<T>, options?: TransactionOptions): Promise<T> {
     const previous = this.transactionTail;
     let release!: () => void;
-    this.transactionTail = new Promise<void>((resolve) => { release = resolve; });
-    await previous;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    // A timed-out waiter must not let later transactions overtake the holder.
+    this.transactionTail = previous.then(() => gate);
+    const deadline = options ? performance.now() + options.timeoutMs : Infinity;
     const transactionDb: Database = {
+      dialect: this.dialect,
       all: async <R extends DbRow>(sql: string, values: readonly DbValue[] = []) => this.db.prepare(sql).all(...values) as R[],
       get: async <R extends DbRow>(sql: string, values: readonly DbValue[] = []) => this.db.prepare(sql).get(...values) as R | undefined,
       run: async (sql: string, values: readonly DbValue[] = []) => ({ changes: Number(this.db.prepare(sql).run(...values).changes) }),
@@ -54,9 +60,22 @@ class SqliteDatabase implements Database {
       close: async () => {},
     };
     try {
-      this.db.exec('BEGIN IMMEDIATE');
+      if (options) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try { await Promise.race([previous, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Database transaction wait expired')), options.timeoutMs); })]); }
+        finally { clearTimeout(timer); }
+      } else await previous;
+      for (;;) {
+        try { this.db.exec('BEGIN IMMEDIATE'); break; }
+        catch (error) {
+          const busy = typeof error === 'object' && error !== null && 'errcode' in error && [5, 6].includes(Number(error.errcode));
+          if (!options || !busy || performance.now() >= deadline) throw error;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      }
       try {
         const result = await operation(transactionDb);
+        if (performance.now() > deadline) throw new Error('Database transaction deadline expired');
         this.db.exec('COMMIT');
         return result;
       } catch (error) {
@@ -75,6 +94,7 @@ class SqliteDatabase implements Database {
 }
 
 class PostgresDatabase implements Database {
+  readonly dialect = 'postgres' as const;
   constructor(private readonly pool: Pool) {}
 
   private query(client: Pool | PoolClient, sql: string, values: readonly DbValue[] = []) {
@@ -100,9 +120,17 @@ class PostgresDatabase implements Database {
     await this.pool.query(sql);
   }
 
-  async transaction<T>(operation: (db: Database) => Promise<T>): Promise<T> {
+  async transaction<T>(operation: (db: Database) => Promise<T>, options?: TransactionOptions): Promise<T> {
     const client = await this.pool.connect();
+    let released = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const discard = () => { if (!released) { released = true; client.release(true); } };
+    let rejectConnection!: (error: Error) => void;
+    const connectionLost = new Promise<never>((_, reject) => { rejectConnection = reject; });
+    const onClientError = (error: Error) => { discard(); rejectConnection(error); };
+    client.on('error', onClientError);
     const transactionDb: Database = {
+      dialect: this.dialect,
       all: async <R extends DbRow>(sql: string, values: readonly DbValue[] = []) => (await this.query(client, sql, values)).rows as R[],
       get: async <R extends DbRow>(sql: string, values: readonly DbValue[] = []) => (await this.query(client, sql, values)).rows[0] as R | undefined,
       run: async (sql: string, values: readonly DbValue[] = []) => ({ changes: (await this.query(client, sql, values)).rowCount ?? 0 }),
@@ -111,15 +139,27 @@ class PostgresDatabase implements Database {
       close: async () => {},
     };
     try {
-      await client.query('BEGIN');
-      const result = await operation(transactionDb);
-      await client.query('COMMIT');
-      return result;
+      const work = async () => {
+        await client.query('BEGIN');
+        if (options) await client.query("SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $1, true)", [`${options.timeoutMs}ms`]);
+        const result = await operation(transactionDb);
+        await client.query('COMMIT');
+        return result;
+      };
+      if (!options) return await Promise.race([work(), connectionLost]);
+      // Bound the entire checked-out operation, including lost network replies.
+      // Destroy a timed-out connection; never return a live transaction to the pool.
+      return await Promise.race([work(), connectionLost, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { discard(); reject(new Error('Database transaction deadline expired')); }, options.timeoutMs);
+      })]);
     } catch (error) {
-      await client.query('ROLLBACK');
+      if (options || released) discard(); // Disconnect rolls back; the result may be uncertain after COMMIT, so no cookie is published.
+      else await client.query('ROLLBACK');
       throw error;
     } finally {
-      client.release();
+      clearTimeout(timer);
+      client.removeListener('error', onClientError);
+      if (!released) client.release();
     }
   }
 
@@ -205,7 +245,10 @@ export async function migrate(db: Database, dialect: 'sqlite' | 'postgres', thro
 export async function openDb(path = ':memory:', options: { databaseUrl?: string; migrationsThrough?: number } = {}): Promise<Database> {
   const databaseUrl = options.databaseUrl ?? process.env.DATABASE_URL;
   const database = databaseUrl
-    ? new PostgresDatabase(new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 5_000 }))
+    ? new PostgresDatabase(new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 5_000 }).on('error', () => {
+      // Idle failed clients are removed by pg. Active requests report bounded,
+      // generic failures; never log connection details or crash on an idle event.
+    }))
     : new SqliteDatabase(new DatabaseSync(path, { enableForeignKeyConstraints: true }));
   try {
     await migrate(database, databaseUrl ? 'postgres' : 'sqlite', options.migrationsThrough);

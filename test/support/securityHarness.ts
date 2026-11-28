@@ -7,6 +7,8 @@ import type { AddressInfo } from 'node:net';
 import type { PasswordService } from '../../src/passwords.js';
 import { loadIngressConfig } from '../../src/ingress.js';
 import { startSyntheticIngress, syntheticIngressConfig } from './syntheticIngress.ts';
+import { LoginLimits } from '../../src/loginLimits.js';
+import { loadAbuseConfig } from '../../src/abuseStore.js';
 
 export async function securityHarness(production = false, mailEnabled = true, passwords?: PasswordService, ingressMode: 'synthetic-proxy' | 'direct' = 'synthetic-proxy') {
   const previousMode = process.env.NODE_ENV;
@@ -15,7 +17,7 @@ export async function securityHarness(production = false, mailEnabled = true, pa
   process.env.APP_URL = 'https://synthetic.example.test';
   const db = await openTestDb();
   const messages: Email[] = [];
-  const app = createApp(db, { passwords, ingress: ingressMode==='direct'?loadIngressConfig({INGRESS_MODE:'direct'}):syntheticIngressConfig(), mailer: { enabled: mailEnabled, async send(message) { messages.push(message); } } });
+  const app = createApp(db, { passwords, loginLimits: new LoginLimits(db, loadAbuseConfig({AUTH_RATE_LIMIT_KEY:'17'.repeat(32)})), ingress: ingressMode==='direct'?loadIngressConfig({INGRESS_MODE:'direct'}):syntheticIngressConfig(), mailer: { enabled: mailEnabled, async send(message) { messages.push(message); } } });
   const proxy = ingressMode==='synthetic-proxy'?await startSyntheticIngress(app):undefined;
   const server = proxy?.server ?? app.listen(0, '127.0.0.1');
   if(!proxy) await new Promise<void>((resolve) => server.once('listening', resolve));

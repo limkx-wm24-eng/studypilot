@@ -3,6 +3,9 @@ import { writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { openDb, migrate } from '../src/db';
 import { createApp } from '../src/app';
+import { LoginLimits } from '../src/loginLimits';
+import { loadAbuseConfig } from '../src/abuseStore';
+import { loadIngressConfig } from '../src/ingress';
 import { layout, layoutFixture, names, tab, taskName, widths } from './support/layout-fixture';
 
 test.use({ serviceWorkers: 'block' });
@@ -48,7 +51,7 @@ for (const [width, height] of widths) test(`long-name reflow and reachable contr
 
 test('a genuine pre-migration 70-character legacy name reflows without rewriting data', async ({ browser }, info) => {
   const db = await openDb(':memory:', { databaseUrl: '', migrationsThrough: 9 });
-  const server = createApp(db, { mailer: { enabled: false, async send() {} } }).listen(0, '127.0.0.1'); await new Promise<void>(resolve => server.once('listening', resolve)); const address = server.address(); if (!address || typeof address === 'string') throw Error('Synthetic fixture unavailable');
+  const server = createApp(db, { ingress: loadIngressConfig({INGRESS_MODE:'direct'}), loginLimits: new LoginLimits(db, loadAbuseConfig({AUTH_RATE_LIMIT_KEY:'17'.repeat(32)})), mailer: { enabled: false, async send() {} } }).listen(0, '127.0.0.1'); await new Promise<void>(resolve => server.once('listening', resolve)); const address = server.address(); if (!address || typeof address === 'string') throw Error('Synthetic fixture unavailable');
   const context = await browser.newContext({ baseURL: `http://127.0.0.1:${address.port}`, serviceWorkers: 'block' }); const name = 'L'.repeat(70); const results = [];
   try {
     const response = await context.request.post('/api/auth/register', { data: { email: `legacy-layout-${randomUUID()}@example.test`, password: 'synthetic-password-123' } }); expect(response.status()).toBe(201); const user = await response.json(); const id = randomUUID(); await db.run('INSERT INTO classes(id,user_id,name,color) VALUES(?,?,?,?)', [id, user.id, name, '#0f766e']); await migrate(db, 'sqlite');

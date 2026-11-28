@@ -51,6 +51,13 @@ try{
       const stored=`scrypt$v1$N=16384,r=8,p=5$${salt.toString('hex')}$${key.toString('hex')}`;
       const updated=await db.run('UPDATE users SET password_hash=? WHERE email=?',[stored,command.email]);assert.equal(updated.changes,1);
       result={seeded:true};
+    }else if(command.op==='abuse-pending'){
+      const {LoginLimits}=await import('/app/dist/loginLimits.js');
+      const ticket=await new LoginLimits(db).begin('pending@example.test','203.0.113.99');assert.ok('finish' in ticket);
+      result={reserved:true};
+    }else if(command.op==='abuse-snapshot'){
+      const state={};for(const table of ['auth_abuse_control','auth_abuse_keys','auth_abuse_reservations'])state[table]=await db.all(`SELECT * FROM ${table} ORDER BY 1,2`);
+      result={checksum:createHash('sha256').update(JSON.stringify(state)).digest('hex'),pending:state.auth_abuse_reservations.length,keys:state.auth_abuse_keys.length};
     }else if(command.op==='snapshot'){
       const records={};for(const row of await db.all('SELECT email,password_hash FROM users ORDER BY email')){
         const value=String(row.password_hash),profile=value.startsWith('scrypt$v1$N=16384,r=8,p=5$')?'stronger':value.startsWith('scrypt$v1$N=16384,r=8,p=1$')?'current':value.startsWith('scrypt$v1$N=8192,r=8,p=1$')?'older':'legacy';

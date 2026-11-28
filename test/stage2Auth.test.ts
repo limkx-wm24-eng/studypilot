@@ -143,14 +143,21 @@ test('Stage 2 auth: a rolled-back login never publishes a session cookie', async
   const transaction = h.db.transaction.bind(h.db);
   try {
     const a = await h.register();
-    h.db.transaction = async (operation) => transaction(async (db) => {
-      await operation(db);
-      throw new Error('Synthetic commit failure');
-    });
+    h.db.transaction = async (operation, options) => transaction(async (db) => {
+      let sessionInserted = false;
+      const result = await operation({ ...db, run: async (sql, values) => {
+        const changed = await db.run(sql, values);
+        if (sql.startsWith('INSERT INTO sessions')) sessionInserted = true;
+        return changed;
+      } });
+      // Fail the finalization commit, after admission and session insertion.
+      if (sessionInserted) throw new Error('Synthetic commit failure');
+      return result;
+    }, options);
     const response = await h.send('POST', '/api/auth/login', { email: a.email, password: 'synthetic-password-123' });
-    assert.equal(response.status, 500);
+    assert.equal(response.status, 503);
     assert.equal(response.headers.getSetCookie().length, 0);
-    assert.deepEqual(await response.json(), { error: 'Server error' });
+    assert.deepEqual(await response.json(), { error: AUTH_BUSY_MESSAGE });
     assert.equal((await h.db.all('SELECT token_hash FROM sessions WHERE user_id = ?', [a.user.id])).length, 1);
     assert.equal((await h.send('GET', '/api/auth/me', undefined, a.cookie)).status, 200);
   } finally { h.db.transaction = transaction; await h.close(); }

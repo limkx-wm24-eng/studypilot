@@ -14,6 +14,8 @@ import { UserUnavailable, withUserTransaction } from './userTransaction.js';
 import { checkRequestOrigin } from './requestOrigin.js';
 import { PasswordQueueFull, AUTH_BUSY_MESSAGE, type PasswordService } from './passwords.js';
 import { ingressBoundary, loadIngressConfig, type IngressConfig } from './ingress.js';
+import { AbuseUnavailable } from './abuseStore.js';
+import type { LoginLimiter } from './loginLimits.js';
 
 const TYPES = ['Assignment', 'Homework', 'Exam', 'Project', 'Others'] as const;
 const PRIORITIES = ['Low', 'Medium', 'High', 'Urgent'] as const;
@@ -39,7 +41,7 @@ const toCourse = (r: DbRow) => ({ id: r.id, semesterLabel: r.semester_label, cou
 const toClass = (r: DbRow) => ({ id: r.id, name: r.name, color: r.color });
 const invalid = (res: Response, issues: unknown) => void res.status(400).json({ error: 'Invalid input', errors: issues });
 
-export function createApp(db: Database, options: { mailer?: Mailer; passwords?: PasswordService; ingress?: IngressConfig } = {}) {
+export function createApp(db: Database, options: { mailer?: Mailer; passwords?: PasswordService; ingress?: IngressConfig; loginLimits?: LoginLimiter } = {}) {
   const app = express();
   const ingress = options.ingress ?? loadIngressConfig();
   const mailer = options.mailer ?? createMailer();
@@ -86,7 +88,7 @@ export function createApp(db: Database, options: { mailer?: Mailer; passwords?: 
 
   app.get('/api/health', (_req, res) => { res.json({ ok: true }); });
   app.get('/api/config', (_req, res) => { res.json({ emailEnabled: emailEnabled(mailer) }); });
-  authRoutes(app, db, { mailer, passwords: options.passwords });
+  authRoutes(app, db, { mailer, passwords: options.passwords, loginLimits: options.loginLimits });
   const auth = makeRequireUser(db);
   app.use('/api/classes', auth);
   app.use('/api/tasks', auth);
@@ -183,6 +185,7 @@ export function createApp(db: Database, options: { mailer?: Mailer; passwords?: 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof UserUnavailable) return void res.status(401).json({ error: 'Please log in' });
     if (err instanceof PasswordQueueFull) return void res.set('Retry-After', '1').status(503).json({ error: AUTH_BUSY_MESSAGE });
+    if (err instanceof AbuseUnavailable) return void res.set('Retry-After', '1').status(503).json({ error: AUTH_BUSY_MESSAGE });
     const status = typeof err === 'object' && err !== null && 'status' in err ? err.status : undefined;
     const code = status === 400 || status === 413 ? status : 500;
     res.status(code).json({ error: code === 400 ? 'Invalid JSON' : code === 413 ? 'Request body too large' : 'Server error' });

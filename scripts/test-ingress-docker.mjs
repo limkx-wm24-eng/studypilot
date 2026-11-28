@@ -19,7 +19,7 @@ try{
   const invalid=spawnSync('docker',['run','--rm','--network','none','--env','NODE_ENV=production','--env','DATABASE_URL=synthetic-must-not-be-opened','--env','DB_PATH=:memory:','--env','MAIL_API_KEY=',image],{encoding:'utf8'});
   assert.notEqual(invalid.status,0);assert.ok(invalid.stderr.includes('INGRESS_MODE must be explicitly'));
   for(const mode of ['direct','trusted-proxy']){
-    docker(['run','--detach','--name',name,'--network','none','--env','NODE_ENV=production','--env','DATABASE_URL=','--env','DB_PATH=:memory:','--env','PORT=3000','--env','MAIL_API_KEY=',`--env`,`INGRESS_MODE=${mode}`,'--env',`TRUSTED_PROXY_CIDRS=${mode==='direct'?'':'127.0.0.2/32'}`,'--mount',`type=bind,source=${support},target=/review,readonly`,image]);created=true;
+    docker(['run','--detach','--name',name,'--network','none','--env','NODE_ENV=production','--env','DATABASE_URL=','--env','DB_PATH=:memory:','--env','PORT=3000','--env','MAIL_API_KEY=','--env',`AUTH_RATE_LIMIT_KEY=${'17'.repeat(32)}`,`--env`,`INGRESS_MODE=${mode}`,'--env',`TRUSTED_PROXY_CIDRS=${mode==='direct'?'':'127.0.0.2/32'}`,'--mount',`type=bind,source=${support},target=/review,readonly`,image]);created=true;
     let ready=false;
     for(let i=0;i<100;i++){try{docker(['exec',name,'node','/review/ingressSmoke.mjs','--ready']);ready=true;break;}catch{}await new Promise(resolve=>setTimeout(resolve,100));}
     assert.ok(ready,'Local ingress application did not become ready');

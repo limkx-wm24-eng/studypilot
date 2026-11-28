@@ -4,3 +4,6 @@ process.env.DB_PATH = ':memory:';
 process.env.STUDYPILOT_TEST_POSTGRES = '';
 process.env.INGRESS_MODE = 'direct';
 process.env.TRUSTED_PROXY_CIDRS = '';
+process.env.AUTH_RATE_LIMIT_KEY = '17'.repeat(32); // Public synthetic fixture, never production configuration.
+process.env.MAIL_API_KEY = '';
+process.env.MAIL_PROVIDER = '';
