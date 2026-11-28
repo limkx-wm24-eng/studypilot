@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { syntheticPolicyDockerArgs } from '../test/support/policyConfig.mjs';
 
 export const ROLLBACK_COMMIT='3eb77b75297cd7b9cd7717d459e83b59af8858fb';
 const DURABLE_RECOVERY_COMMIT='97fc5581e57eb568ff1e87989e231dfc5e1bce6c';
+const POLICY_RECOVERY_COMMIT='40c824122b2653534c59cf2011b704a34702209a';
 const HISTORICAL_ROLLBACK_COMMIT='14614752e81f6e4d6a78f93210b9eb7c9c447939';
 const OLD_MAIN='ac4f510258ffe95203d153d6eefd285b5ed77d3e';
 const repo=fileURLToPath(new URL('../',import.meta.url));
@@ -16,9 +18,11 @@ const prefix=`studypilot-rollback-${randomUUID().replaceAll('-','').slice(0,12)}
 const network=`${prefix}-network`,pg=`${prefix}-pg`,volume=`${prefix}-sqlite`,app=`${prefix}-app`;
 const writerVolume=`${prefix}-writer-sqlite`;
 const durableVolume=`${prefix}-durable-sqlite`;
+const policyVolume=`${prefix}-policy-sqlite`;
 const support=resolve(repo,'test/support');
 let phase='build',networkCreated=false,pgCreated=false,volumeCreated=false,writerVolumeCreated=false,durableVolumeCreated=false,appCreated=false;
 let activeScenario='historical';
+let policyVolumeCreated=false;
 const results=[];
 const docker=(args,options={})=>execFileSync('docker',args,{cwd:repo,encoding:'utf8',maxBuffer:16*1024*1024,stdio:['pipe','pipe','pipe'],...options}).trim();
 const stopApp=()=>{if(appCreated){docker(['stop',app]);docker(['rm','-v',app]);appCreated=false;}};
@@ -38,11 +42,11 @@ const build=(role,commit)=>{
   return readFileSync(identity,'utf8').trim();
 };
 const settings=dialect=>{
-  const url=new URL('postgresql://localhost');url.hostname=pg;url.username='studypilot';url.pathname=activeScenario==='historical'?'/studypilot_recovery_test':activeScenario==='durable'?'/studypilot_durable_recovery_test':'/studypilot_writer_recovery_test';
+  const url=new URL('postgresql://localhost');url.hostname=pg;url.username='studypilot';url.pathname=activeScenario==='historical'?'/studypilot_recovery_test':activeScenario==='policy'?'/studypilot_policy_recovery_test':activeScenario==='durable'?'/studypilot_durable_recovery_test':'/studypilot_writer_recovery_test';
   return {env:{...process.env,DATABASE_URL:dialect==='postgres'?url.toString():''},args:[
-    '--network',dialect==='postgres'?network:'none','--env','DATABASE_URL','--env','NODE_ENV=production','--env','INGRESS_MODE=direct','--env','TRUSTED_PROXY_CIDRS=','--env',`AUTH_RATE_LIMIT_KEY=${'17'.repeat(32)}`,'--env','MAIL_API_KEY=','--env','MAIL_PROVIDER=brevo','--env','DB_PATH=/data/studypilot.db','--env','STUDYPILOT_ROLLBACK_FIXTURE=1',
+    '--network',dialect==='postgres'?network:'none','--env','DATABASE_URL','--env','NODE_ENV=production','--env','INGRESS_MODE=direct','--env','TRUSTED_PROXY_CIDRS=','--env',`AUTH_RATE_LIMIT_KEY=${'17'.repeat(32)}`,...syntheticPolicyDockerArgs,'--env','MAIL_API_KEY=','--env','MAIL_PROVIDER=brevo','--env','DB_PATH=/data/studypilot.db','--env','STUDYPILOT_ROLLBACK_FIXTURE=1',
     '--mount',`type=bind,source=${support},target=/review,readonly`,
-    ...(dialect==='sqlite'?['--mount',`type=volume,source=${activeScenario==='historical'?volume:activeScenario==='durable'?durableVolume:writerVolume},target=/data`]:[]),
+    ...(dialect==='sqlite'?['--mount',`type=volume,source=${activeScenario==='historical'?volume:activeScenario==='policy'?policyVolume:activeScenario==='durable'?durableVolume:writerVolume},target=/data`]:[]),
   ]};
 };
 const rpc=(command)=>JSON.parse(docker(['exec','-i',app,'node','/review/rollbackProbe.mjs'],{input:JSON.stringify(command)}));
@@ -83,7 +87,7 @@ const actualHandoff=async(dialect,writer,p1a,obsolete)=>{
   reset('new@example.test',newCookie);newCookie=login('new@example.test');
   const before=snapshot();assert.ok(before.records['new@example.test'].checksum!==preReset.records['new@example.test'].checksum);
   for(const email of ['new@example.test',...upgraded])assert.equal(before.records[email].profile,'stronger');
-  assert.equal(before.records['dormant@example.test'].profile,'older');assert.equal(before.ledger.length,12);
+  assert.equal(before.records['dormant@example.test'].profile,'older');assert.equal(before.ledger.length,13);
   rpc({op:'guards',klass:fixture.klass});
   const strongRecord=rpc({op:'record',email:'new@example.test'}).stored;
   // Never attach a p=5 database to the obsolete application: this process only
@@ -134,7 +138,7 @@ const durableHandoff=async(dialect,writer,recovery)=>{
   for(let i=0;i<5;i++)assert.equal(request('/api/auth/login','POST',{email:'new@example.test',password:'incorrect-synthetic'}).status,i===4?429:401);
   assert.equal(request('/api/auth/login','POST',{email:'new@example.test',password:'synthetic-recovery-123'}).status,429);
   rpc({op:'abuse-pending'});
-  const before=snapshot(),security=rpc({op:'abuse-snapshot'});assert.equal(before.ledger.length,12);assert.equal(security.pending,1);
+  const before=snapshot(),security=rpc({op:'abuse-snapshot'});assert.equal(before.ledger.length,13);assert.equal(security.pending,1);
   assert.equal(before.records['new@example.test'].profile,'stronger');rpc({op:'guards',klass:fixture.klass});stopApp();
   phase=`${dialect}: immutable P2-A recovery`;await launch(recovery,dialect);
   const old=snapshot();assert.deepEqual(old.ledger,before.ledger);assert.equal(old.dataChecksum,before.dataChecksum);
@@ -159,9 +163,36 @@ const durableHandoff=async(dialect,writer,recovery)=>{
   const result={scenario:'p2b1-p2a-p2b1',dialect,status:'passed',migration013Compatible:true,strongRecordsUnchanged:true,sessionsAndOwnership:true,studyDataReadWrite:true,guardsAndForeignKeys:true,durableFailuresAndReservationsPreserved:true,enforcementResumed:true,recoveryLacksDurableProtection:true,externalMaintenanceRequired:true};
   results.push(result);console.log(JSON.stringify(result));
 };
+const policyHandoff=async(dialect,writer,recovery)=>{
+  phase=`${dialect}: authentication-wide candidate seed`;const config=settings(dialect);
+  const fixture=JSON.parse(docker(['run','--rm','-i',...config.args,'--entrypoint','node',writer,'/review/rollbackProbe.mjs'],{env:config.env,input:JSON.stringify({op:'seed',writerScenario:true})}));
+  await launch(writer,dialect);
+  const registered=request('/api/auth/register','POST',{email:'new@example.test',password:'synthetic-recovery-123'});assert.equal(registered.status,201);const cookie=registered.cookies[0].split(';')[0];
+  const legacyCookie=login('legacy@example.test');
+  const klass=request('/api/classes','POST',{name:'Synthetic policy class',color:'#123456'},cookie);assert.equal(klass.status,201);
+  const task=request('/api/tasks','POST',{classId:klass.data.id,name:'Synthetic policy task',type:'Homework',priority:'Medium',status:'Not started',due:'2026-11-02',grade:70},cookie);assert.equal(task.status,201);
+  for(let i=0;i<5;i++)assert.equal(request('/api/auth/login','POST',{email:'new@example.test',password:'incorrect-synthetic'}).status,i===4?429:401);
+  assert.deepEqual(rpc({op:'policy-seed'}),{seeded:true,obsoleteTokensRemoved:2});
+  assert.equal(request('/api/auth/confirm-email-change','POST',{}).status,429);
+  const before=snapshot(),security=rpc({op:'policy-snapshot'});assert.equal(before.ledger.length,13);assert.equal(security.pending,1);rpc({op:'guards',klass:fixture.klass});stopApp();
+  phase=`${dialect}: immutable P2-B1 recovery`;await launch(recovery,dialect);
+  const old=snapshot();assert.deepEqual(old.ledger,before.ledger);assert.equal(old.dataChecksum,before.dataChecksum);assert.deepEqual(rpc({op:'policy-snapshot'}),security);
+  assert.equal(request('/api/auth/login','POST',{email:'new@example.test',password:'synthetic-recovery-123'}).status,429,'Durable login must remain enforced during P2-B1 recovery');
+  assert.equal(request('/api/auth/confirm-email-change','POST',{}).status,400,'P2-B1 lacks the new confirmation-attempt policy');
+  assert.equal(request('/api/auth/reset','POST',{token:'synthetic-removed-expired',newPassword:'synthetic-recovery-123'}).status,400);
+  assert.equal(request('/api/auth/verify-email','POST',{token:'synthetic-removed-consumed'}).status,400);
+  assert.equal(request('/api/auth/me','GET',undefined,cookie).status,200);assert.equal(request('/api/auth/me','GET',undefined,legacyCookie).status,200);
+  assert.equal(request(`/api/tasks/${fixture.task}`,'PATCH',{grade:99},cookie).status,404);assert.equal(request(`/api/tasks/${task.data.id}`,'PATCH',{grade:91},cookie).status,200);
+  const registeredOld=request('/api/auth/register','POST',{email:'p2b1-new@example.test',password:'synthetic-recovery-123'});assert.equal(registeredOld.status,201);
+  const recoveryCookie=registeredOld.cookies[0].split(';')[0],recovered=snapshot();assert.equal(recovered.records['p2b1-new@example.test'].profile,'stronger');intact(before,recovered,'new@example.test');intact(before,recovered,'legacy@example.test');assert.deepEqual(rpc({op:'policy-snapshot'}),security);rpc({op:'guards',klass:fixture.klass});stopApp();
+  phase=`${dialect}: authentication-wide enforcement resumes`;await launch(writer,dialect);const restarted=snapshot();assert.deepEqual(restarted.ledger,recovered.ledger);assert.equal(restarted.dataChecksum,recovered.dataChecksum);assert.deepEqual(rpc({op:'policy-snapshot'}),security);
+  assert.equal(request('/api/auth/confirm-email-change','POST',{}).status,429);assert.equal(request('/api/auth/login','POST',{email:'new@example.test',password:'synthetic-recovery-123'}).status,429);
+  assert.equal(request('/api/auth/me','GET',undefined,recoveryCookie).status,200);assert.equal(request('/api/tasks','GET',undefined,cookie).data.find(row=>row.id===task.data.id).grade,91);login('p2b1-new@example.test');rpc({op:'guards',klass:fixture.klass});stopApp();
+  const result={scenario:'p2b2-p2b1-p2b2',dialect,status:'passed',migration014Compatible:true,durableLoginEnforcedDuringRecovery:true,newHistoriesAndReservationsPreserved:true,newEnforcementResumed:true,strongPasswordsSessionsOwnershipAndStudyData:true,guardsAndForeignKeys:true,obsoleteTokensNotRestored:true,liveTokensPreserved:true,recoveryLacksNewPolicies:true,externalMaintenanceRequired:true};results.push(result);console.log(JSON.stringify(result));
+};
 try{
-  const writer=build('candidate'),candidate=build('p1a',ROLLBACK_COMMIT),rollback=build('stage3-rollback',HISTORICAL_ROLLBACK_COMMIT),oldMain=build('old-main-negative',OLD_MAIN),p2a=build('p2a',DURABLE_RECOVERY_COMMIT);
-  writeFileSync(join(artifacts,'images.json'),JSON.stringify({candidate:writer,p1a:candidate,rollbackCommit:ROLLBACK_COMMIT,historicalRollback:rollback,historicalRollbackCommit:HISTORICAL_ROLLBACK_COMMIT,oldMain,oldMainCommit:OLD_MAIN,p2a,durableRecoveryCommit:DURABLE_RECOVERY_COMMIT},null,2));
+  const writer=build('candidate'),candidate=build('p1a',ROLLBACK_COMMIT),rollback=build('stage3-rollback',HISTORICAL_ROLLBACK_COMMIT),oldMain=build('old-main-negative',OLD_MAIN),p2a=build('p2a',DURABLE_RECOVERY_COMMIT),p2b1=build('p2b1',POLICY_RECOVERY_COMMIT);
+  writeFileSync(join(artifacts,'images.json'),JSON.stringify({candidate:writer,p1a:candidate,rollbackCommit:ROLLBACK_COMMIT,historicalRollback:rollback,historicalRollbackCommit:HISTORICAL_ROLLBACK_COMMIT,oldMain,oldMainCommit:OLD_MAIN,p2a,durableRecoveryCommit:DURABLE_RECOVERY_COMMIT,p2b1,policyRecoveryCommit:POLICY_RECOVERY_COMMIT},null,2));
   phase='isolated database provisioning';
   docker(['network','create','--internal',network]);networkCreated=true;
   docker(['run','--detach','--name',pg,'--network',network,'--env','POSTGRES_HOST_AUTH_METHOD=trust','--env','POSTGRES_DB=studypilot_recovery_test','--env','POSTGRES_USER=studypilot','postgres:16-alpine']);pgCreated=true;
@@ -171,8 +202,10 @@ try{
   docker(['volume','create',volume]);volumeCreated=true;
   docker(['volume','create',writerVolume]);writerVolumeCreated=true;
   docker(['volume','create',durableVolume]);durableVolumeCreated=true;
+  docker(['volume','create',policyVolume]);policyVolumeCreated=true;
   docker(['exec',pg,'createdb','-h','127.0.0.1','-U','studypilot','studypilot_writer_recovery_test']);
   docker(['exec',pg,'createdb','-h','127.0.0.1','-U','studypilot','studypilot_durable_recovery_test']);
+  docker(['exec',pg,'createdb','-h','127.0.0.1','-U','studypilot','studypilot_policy_recovery_test']);
   for(const dialect of ['sqlite','postgres']){
     phase=`${dialect}: seed genuine 009 fixture`;const config=settings(dialect);
     const fixture=JSON.parse(docker(['run','--rm','-i',...config.args,'--entrypoint','node',candidate,'/review/rollbackProbe.mjs'],{env:config.env,input:JSON.stringify({op:'seed'})}));
@@ -235,6 +268,7 @@ try{
   }
   activeScenario='writer';for(const dialect of ['sqlite','postgres'])await actualHandoff(dialect,writer,candidate,rollback);
   activeScenario='durable';for(const dialect of ['sqlite','postgres'])await durableHandoff(dialect,writer,p2a);
+  activeScenario='policy';for(const dialect of ['sqlite','postgres'])await policyHandoff(dialect,writer,p2b1);
   console.log(`Recovery evidence: ${artifacts}`);
 }catch{
   process.exitCode=1;console.error(`Recovery verification failed during ${phase}. Private RPC responses suppressed. Evidence: ${artifacts}`);
@@ -245,7 +279,8 @@ try{
   if(volumeCreated){try{docker(['volume','rm',volume]);}catch{cleanupFailures.push(volume);}}
   if(writerVolumeCreated){try{docker(['volume','rm',writerVolume]);}catch{cleanupFailures.push(writerVolume);}}
   if(durableVolumeCreated){try{docker(['volume','rm',durableVolume]);}catch{cleanupFailures.push(durableVolume);}}
+  if(policyVolumeCreated){try{docker(['volume','rm',policyVolume]);}catch{cleanupFailures.push(policyVolume);}}
   if(networkCreated){try{docker(['network','rm',network]);}catch{cleanupFailures.push(network);}}
   if(cleanupFailures.length){process.exitCode=1;console.error('Disposable recovery cleanup incomplete.');}
-  writeFileSync(join(artifacts,'results.json'),JSON.stringify({rollbackCommit:ROLLBACK_COMMIT,durableRecoveryCommit:DURABLE_RECOVERY_COMMIT,results,cleanupFailures},null,2));
+  writeFileSync(join(artifacts,'results.json'),JSON.stringify({rollbackCommit:ROLLBACK_COMMIT,durableRecoveryCommit:DURABLE_RECOVERY_COMMIT,policyRecoveryCommit:POLICY_RECOVERY_COMMIT,results,cleanupFailures},null,2));
 }

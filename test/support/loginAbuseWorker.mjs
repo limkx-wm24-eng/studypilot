@@ -1,6 +1,7 @@
 // Private synthetic worker. Never print identifiers, keys or connection settings.
 import { openDb } from '../../src/db.ts';
 import { LoginLimits } from '../../src/loginLimits.ts';
+import { AuthPolicies } from '../../src/authPolicies.ts';
 import { passwords, passwordQueue } from '../../src/passwords.ts';
 import { PasswordService } from '../../src/passwords.ts';
 import { createApp } from '../../src/app.ts';
@@ -28,8 +29,27 @@ try {
     db = await openDb(':memory:', { databaseUrl: url.toString() });
   }
   const limits = new LoginLimits(db); await limits.initialize();
+  const policies = new AuthPolicies(db); const policyTickets = new Map();
   process.on('message', async message => {
     try {
+      if (message.op === 'policy-request') {
+        await policies.request([{policy:message.policy,values:message.values}],async()=>{});
+        process.send({id:message.id,value:{admitted:true}});return;
+      }
+      if (message.op === 'policy-begin') {
+        const ticket = message.mode === 'work' ? await policies.expensive('192.0.2.1') : message.mode === 'registration' ? await policies.registration('192.0.2.1') : await policies.legacy('synthetic@example.test','192.0.2.1');
+        policyTickets.set(ticket.id,ticket);
+        if(message.nativePhase==='during'){
+          const native=passwords.verifyLogin('synthetic-incorrect-password',undefined);assert.equal(passwordQueue.status.active,1);
+          process.send({id:message.id,value:{ticket:ticket.id,nativeActive:true}});await native;return;
+        }
+        if(message.nativePhase==='after')await passwords.verifyLogin('synthetic-incorrect-password',undefined);
+        process.send({id:message.id,value:{ticket:ticket.id}});return;
+      }
+      if (message.op === 'policy-finish') {
+        const ticket = policyTickets.get(message.ticket); if(!ticket)throw new Error();
+        process.send({id:message.id,value:await ticket.finish(message.outcome)});return;
+      }
       if (message.op === 'serve') {
         class SyntheticFailure extends PasswordService { async verifyLogin() { return false; } }
         const server = createApp(db, { loginLimits: limits, passwords: new SyntheticFailure(), mailer: { enabled: false, async send() {} } }).listen(0, '127.0.0.1');

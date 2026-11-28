@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createApp } from '../src/app.js';
 import { migrate, type Database } from '../src/db.js';
@@ -20,9 +20,11 @@ async function fixture() {
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const send = (method: string, path: string, body?: unknown, cookie?: string) => fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
   const register = async () => {
-    const response = await send('POST', '/api/auth/register', { email: `legacy-${randomUUID()}@example.test`, password: 'synthetic-password-123' });
-    assert.equal(response.status, 201);
-    return { user: await response.json(), cookie: response.headers.getSetCookie()[0].split(';')[0] };
+    // Seed genuine pre-010 data; the current auth server requires migration 014.
+    const id=randomUUID(),email=`legacy-${randomUUID()}@example.test`,token=randomUUID();
+    await db.run('INSERT INTO users(id,email,password_hash) VALUES(?,?,?)',[id,email,'synthetic-unused']);
+    await db.run('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)',[createHash('sha256').update(token).digest('hex'),id,Date.now()+3600000]);
+    return {user:{id,email},cookie:`sp_session=${token}`};
   };
   const owner = await register(), stranger = await register(), id = randomUUID();
   await db.run('INSERT INTO classes(id,user_id,name,color) VALUES(?,?,?,?)', [id, owner.user.id, legacyName, '#0f766e']);
@@ -100,7 +102,7 @@ test(`Q2-C migrations (${testDialect}): fresh and existing-010 paths apply once 
     try {
       await migrate(db, testDialect);
       const ledger = await db.all('SELECT id, applied_at FROM schema_migrations ORDER BY id');
-      assert.equal(ledger.length, 12);
+      assert.equal(ledger.length, 13);
       assert.equal(ledger.filter((row) => row.id === migration).length, testDialect === 'postgres' ? 1 : 0);
       await migrate(db, testDialect); assert.deepEqual(await db.all('SELECT id, applied_at FROM schema_migrations ORDER BY id'), ledger);
       if (testDialect === 'postgres') {

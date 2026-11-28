@@ -25,26 +25,39 @@ export function loadAbuseConfig(env: NodeJS.ProcessEnv = process.env): AbuseConf
 // Reusable configuration, database time and transaction boundary. No policy or
 // fallback state lives in this layer. The fixed row also serializes capacity.
 export class AbuseStore {
-  constructor(readonly db: Database, readonly config: AbuseConfig = loadAbuseConfig()) {}
+  constructor(readonly db: Database, readonly config: AbuseConfig = loadAbuseConfig(),
+    private readonly partition?: { id: 1 | 2; configId: string }) {}
 
-  async transaction<T>(operation: (db: Database, now: number) => Promise<T>): Promise<T> {
+  async transaction<T>(operation: (db: Database, now: number) => Promise<T>, database?: Database): Promise<T> {
     try {
-      return await this.db.transaction(async tx => {
-        const locked = await tx.run('UPDATE auth_abuse_control SET id = id WHERE id = 1');
+      const run = async (tx: Database) => {
+        const locked = this.partition
+          ? await tx.run('UPDATE auth_policy_control SET partition_id = partition_id WHERE partition_id = ?', [this.partition.id])
+          : await tx.run('UPDATE auth_abuse_control SET id = id WHERE id = 1');
         if (locked.changes !== 1) throw new AbuseUnavailable();
         const control = await tx.get('SELECT key_id FROM auth_abuse_control WHERE id = 1');
-        if (control?.key_id === '') await tx.run('UPDATE auth_abuse_control SET key_id = ? WHERE id = 1', [this.config.keyId]);
+        if (control?.key_id === '' && !this.partition) await tx.run('UPDATE auth_abuse_control SET key_id = ? WHERE id = 1', [this.config.keyId]);
         else if (control?.key_id !== this.config.keyId) throw new AbuseUnavailable();
+        if (this.partition) {
+          const bound = await tx.get('SELECT key_id, config_id FROM auth_policy_control WHERE partition_id = ?', [this.partition.id]);
+          if (bound?.key_id === '') await tx.run('UPDATE auth_policy_control SET key_id = ?, config_id = ? WHERE partition_id = ?', [this.config.keyId, this.partition.configId, this.partition.id]);
+          else if (bound?.key_id !== this.config.keyId || bound?.config_id !== this.partition.configId) throw new AbuseUnavailable();
+        }
         const clock = await tx.get(this.db.dialect === 'postgres'
           ? 'SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now'
           : "SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) AS now");
         const now = Number(clock?.now);
         if (!Number.isSafeInteger(now) || now < 0) throw new AbuseUnavailable();
         return operation(tx, now);
-      }, { timeoutMs: 2_000 });
+      };
+      // An explicitly supplied facade is an already bounded, pinned transaction.
+      // Keep it intact: nesting must not escape decorated statements/clock or
+      // accidentally acquire another pool connection. Caller owns COMMIT.
+      return database ? await run(database) : await this.db.transaction(run, { timeoutMs: 2_000 });
     } catch (error) {
       if (error instanceof AbuseOperationFailure) {
-        const original = error.original;
+        let original = error.original;
+        while (original instanceof AbuseOperationFailure) original = original.original;
         // Driver errors in the session/upgrade callback are infrastructure
         // failures too. Preserve generic 500 only for unexpected app errors.
         if (original && typeof original === 'object' && ('code' in original || 'errcode' in original)) throw new AbuseUnavailable();

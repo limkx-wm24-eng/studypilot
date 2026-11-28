@@ -32,7 +32,7 @@ Pasted text and text extracted from a PDF are limited to 200,000 characters. Bef
 - **API:** Node.js + Express 5 + TypeScript, zod request validation (`src/`)
 - **Database:** PostgreSQL via `pg` in production, SQLite through Node's built-in `node:sqlite` for local development (Node 22.13 or newer)
 - **Accounts:** email and password, scrypt password hashing, random session tokens stored hashed, httpOnly SameSite=Lax cookie
-- **Security:** Helmet security headers, durable login admission and separate in-memory controls for other authentication routes
+- **Security:** Helmet security headers, durable authentication admission and separate import throttling
 - **Quality:** automated API tests (Node test runner), Docker image, GitHub Actions CI
 
 ## Run
@@ -70,7 +70,7 @@ The runner applies every migration in fresh, empty, isolated schemas, tests migr
 Build and run the Docker image:
 ```bash
 docker build -t studypilot .
-docker run -e INGRESS_MODE=direct -e AUTH_RATE_LIMIT_KEY -p 3000:3000 -v studypilot-data:/data studypilot
+docker run -e INGRESS_MODE=direct -e AUTH_RATE_LIMIT_KEY -e AUTH_WORK_PER_MINUTE -e AUTH_WORK_PER_CLIENT_MINUTE -e AUTH_WORK_PENDING -e AUTH_REGISTER_PER_IP_HOUR -e AUTH_REGISTER_PER_HOUR -p 3000:3000 -v studypilot-data:/data studypilot
 ```
 Set `DATABASE_URL` to use PostgreSQL; without it, local development continues to use SQLite. For a local PostgreSQL instance, run `docker compose up -d postgres`, then use `DATABASE_URL=postgresql://studypilot:studypilot@localhost:5432/studypilot` before starting the API. Migrations run automatically at startup.
 
@@ -103,7 +103,7 @@ This project includes a [Render Blueprint](https://github.com/limkx-wm24-eng/stu
 
 For reproducible release builds use `npm ci`, then `npm --prefix web ci`, followed by `npm run build:all`; the earlier `npm install` commands are for development. The Blueprint explicitly sets `dockerContext: .` and `dockerfilePath: ./Dockerfile`, relative to the repository root. `node scripts/check-blueprint.mjs --build` validates and builds those actual paths. The guard supports this project's one-service Blueprint and simple scalar path fields; unsupported syntax or a structure change requires extending the guard first. It rejects missing paths, wrong file types, duplicates and paths/links escaping the repository. CI runs the guard and its negative regressions without a YAML dependency.
 
-Before deployment, an authorized owner must privately verify the intended hosted PostgreSQL target, TLS configuration, migration permissions and reachability. An absent `DATABASE_URL` still selects SQLite; that fallback is inappropriate for persistent data on ephemeral free hosting. Keep `NODE_ENV=production` and the hosting-provided `PORT`. Production requires explicit ingress configuration and a private stable `AUTH_RATE_LIMIT_KEY`: the Blueprint deliberately supplies no unverified proxy trust or default HMAC secret. Resolve the trusted-ingress deployment blocker below before attempting a release. The live demo intentionally leaves `MAIL_API_KEY` unset; no mail-provider setup is required. Actual Render settings and HTTPS cookie behavior have not been verified by local Docker tests.
+Before deployment, an authorized owner must privately verify the intended hosted PostgreSQL target, TLS configuration, migration permissions and reachability. An absent `DATABASE_URL` still selects SQLite; that fallback is inappropriate for persistent data on ephemeral free hosting. Keep `NODE_ENV=production` and the hosting-provided `PORT`. Production requires explicit ingress, a private stable `AUTH_RATE_LIMIT_KEY` and all five work/registration capacity settings documented under P2-B2: the Blueprint deliberately supplies no unverified proxy trust, default secret or guessed production quotas. Resolve the trusted-ingress and capacity blockers below before attempting a release. The live demo intentionally leaves `MAIL_API_KEY` unset; no mail-provider setup is required. Actual Render settings and HTTPS cookie behavior have not been verified by local Docker tests.
 
 Main automatically deploys according to the owner's configuration. Merge authorization and deployment authorization must be coordinated: a merge-only operation requires the owner to verify auto-deployment is suspended first. No repository test changes hosting settings or deploys the application.
 
@@ -260,7 +260,7 @@ Run `node --import tsx scripts/benchmark-passwords.ts --profile=A` for the selec
 
 Newly written records **meet the selected OWASP scrypt profile N=16384/r=8/p=5**; this is not comprehensive OWASP/NIST compliance, and dormant weaker records remain until authentication/reset. See [OWASP Password Storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt). Actual Render performance remains unmeasured; resource/latency verification, trusted ingress, durable abuse controls and later account-policy work are still required. Do not weaken costs automatically if hosting cannot sustain them.
 
-Mixed-profile failed logins now target approximately N*p=81920 work under one queue permit: unknown/malformed/strong records use 16384/8/5; failed legacy/current verification adds fixed 16384/8/4 dummy work; failed older verification adds fixed 8192/8/9 dummy work. These two dummy-only combinations are not accepted stored profiles. Successful weak logins do not need failure padding. This bounds memory at the same ceiling and avoids five separate native calls; it increases failed-login CPU use and queue pressure. Native implementation details, split calls, database lookup, load, successful upgrades and networking still produce timing differences; no constant-time HTTP or comprehensive OWASP/NIST compliance is claimed. [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b/authenticators/) recommends practical cost factors and stored scheme/cost metadata, and has additional lifecycle/password-policy requirements reserved for later stages. P2-A makes ingress trust explicit; P2-B1 makes login counters durable. Other per-instance, restart-reset throttles require P2-B2.
+Mixed-profile failed logins now target approximately N*p=81920 work under one queue permit: unknown/malformed/strong records use 16384/8/5; failed legacy/current verification adds fixed 16384/8/4 dummy work; failed older verification adds fixed 8192/8/9 dummy work. These two dummy-only combinations are not accepted stored profiles. Successful weak logins do not need failure padding. This bounds memory at the same ceiling and avoids five separate native calls; it increases failed-login CPU use and queue pressure. Native implementation details, split calls, database lookup, load, successful upgrades and networking still produce timing differences; no constant-time HTTP or comprehensive OWASP/NIST compliance is claimed. [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b/authenticators/) recommends practical cost factors and stored scheme/cost metadata, and has additional lifecycle/password-policy requirements reserved for later stages. P2-A makes ingress trust explicit; P2-B1 makes login counters durable; P2-B2 extends durable admission to the remaining authentication workflows. Import throttling remains separate and process-local.
 
 ## Trusted ingress (P2-A)
 
@@ -339,40 +339,167 @@ Process high-water RSS was 116.2/116.1 MiB for SQLite memory/durable and 113.8/1
 
 Database semantics reviewed **29 November 2026**: [PostgreSQL 16 locking](https://www.postgresql.org/docs/16/explicit-locking.html), [database clock functions](https://www.postgresql.org/docs/16/functions-datetime.html), [SQLite transactions](https://www.sqlite.org/lang_transaction.html) and [node-postgres pool lifecycle](https://node-postgres.com/apis/pool). PostgreSQL tests additionally terminate a checked-out backend and time out a stalled statement, proving rollback, handled connection loss and recovery; SQLite verifies that an expired queue waiter cannot overtake its transaction holder. HTTP/process tests cover real client disconnection and shared restart state. Benchmark percentiles use nearest rank, including the 50th-percentile median; benchmark app instances share one process's unchanged native queue, while correctness tests also use separate operating-system processes.
 
-## Remaining abuse controls and P2-B2 proposal (not implemented)
+## Authentication-wide durable controls (P2-B2)
 
-All existing numeric policies remain unchanged. The IP keys below now use the same canonical boundary identity. In-memory stores use process time, reset on restart/deploy, and cannot coordinate multiple instances.
+The following is the current policy inventory. P1 and P2-A/P2-B1 measurements earlier in this README describe historical checkpoints, not current deployment approval. The new implementation extends `AbuseStore` through `src/authPolicies.ts`; it does not introduce Redis, dependencies, another secret or a general job system. Import throttling remains separate.
 
-| Existing store | Key, threshold and expiry | Persistence, concurrency and bounds |
+| Route/work | Before P2-B2 | Current durable policy, keys and accounting | Public contract |
+|---|---|---|---|
+| Login | Migration-013 shared pair/IP failures and pending reservations. | Unchanged: 5 failures/pending per normalized email/IP pair, 30 per canonical IP, rolling 15 minutes; success clears only its pair. Also acquires the separate total-work budget. | Generic 401; fifth failure/blocked admission 429 with Retry-After. Shared-store/queue outage 503. |
+| Registration validation/duplicates | Process-local shared email/IP failure maps, 5/15 minutes. | Same legacy thresholds, now atomic email/IP reservations. Invalid input and duplicate accounts count; successful registration clears only the email history. Infrastructure/queue failures are not incorrect credentials. | Existing 400/409; fifth failure or blocked legacy admission 429. |
+| Successful registration | No success-volume budget. | Separate per-canonical-IP and deployment-wide rolling-hour success budgets, including pending operations. Success settles atomically with user, session and optional verification-token creation. New production thresholds require explicit configuration below. | 201 only after commit; configured capacity/rate rejection 429; no partial account/cookie on rolled-back finalization. |
+| Forgot password | Same process-local email/IP store; every request counted, fifth request suppressed delivery, generic 200. | Preserves the historical shared 5/15-minute request/failure accounting. Both dimensions reserve atomically; only the first four requests can issue mail. Count settlement and token issuance share a transaction. Known, unknown, malformed, blocked and unavailable-store requests retain the generic envelope. | Always the existing generic 200 (or disabled-mail message). Throttle/infrastructure/known-only token failures suppress issuance and delivery; no Retry-After/account-existence oracle. This privacy contract does not prove delivery. |
+| Reset token attempts | Process-local 10/route/IP/15 minutes, including malformed input. | Durable total-request admission: 10/canonical IP/15 minutes, independent reset scope. Valid reset additionally reserves total work; token consumption, conditional password write, session revocation and work completion share a transaction. | Existing 400/200; 11th attempt 429 with Retry-After. Queue/work/store failure never consumes a valid token. |
+| Verification token attempts | Process-local 10/route/IP/15 minutes. | Same durable total-request budget, independent verification scope. User is locked before token mutation. | Existing 400/200; 11th attempt 429 with Retry-After. |
+| Verification resend, mail enabled | Process-local 1/minute and 5/day/user. | Same two rolling windows, keyed by HMAC of opaque user ID. Admission and superseding token issuance are one transaction across instances. | Existing 401/409/202; throttling 429 with Retry-After. |
+| Verification resend, mail disabled | Process-local canonical-IP windows. | Durable 1/minute and 5/day/canonical IP. No session/account lookup, token creation or delivery. Input email/account identity is irrelevant. | Existing unavailable message, 202 or 429 with Retry-After. |
+| Email-change request | Password verification plus process-local shared email/IP failures; successful valid requests had no work budget. | Same durable legacy failure reservations; every valid password-work admission is separately charged. After verification, conditional user locking rechecks the password before token issuance. | Existing authorization, 400/401/409/202 and failure-limit 429 contracts. No token/mail on blocked or failed finalization. |
+| Email-change confirmation | No equivalent consumption limit. | New 10 attempts/canonical IP/15 minutes, matching reset/verification but with a distinct scope. Existing purpose, ownership, uniqueness and session invalidation remain. | Existing 400/409/200; new 11th-attempt 429 with Retry-After. Notification only after successful commit, using the existing sender. |
+| Expensive auth work | Only the process-local hash queue. | Deployment-wide and canonical-IP rolling-minute admission units plus deployment pending reservations. Login verification/reset/registration/password-authenticated changes charge one unit; a supported weaker login reserves two conservatively for verification plus upgrade/padding. These are admission units, not exact CPU seconds or native-call counts. | Rate/capacity rejection 429; shared-store failure and local queue saturation generic 503/Retry-After 1. No hashing on failed admission. |
+| Session/profile/logout/account deletion | Existing authorization and session behavior. | No password derivation, new token issuance or new abuse budget is added to these routes. Account lifecycle redesign remains P3. | Existing contracts retained. |
+| Import | Process-local 10/hour/opaque user ID. | Unchanged and separate from authentication budgets. | Existing import contracts. |
+
+The legacy shared email/IP budget intentionally retains cross-route behavior: forgot requests can affect registration or password-protected changes, and successful registration/password verification can clear that email history. It never clears login histories or another policy's counters. Its account-targeted/shared-network denial-of-service risk already existed; this stage does not add an account-wide login lock or an IPv6-prefix lock. Purpose isolation would change that contract and needs separate policy evidence/authorization.
+
+### Production capacity decisions
+
+Every application server still requires the same stable `AUTH_RATE_LIMIT_KEY`. Production also requires **all five** settings explicitly before opening a database:
+
+| Setting | Accepted range | Meaning |
 |---|---|---|
-| `LoginLimits` | HMAC of normalized email/IP pair: 5; HMAC of canonical IP across accounts: 30; rolling 15 minutes. Success clears only its pair. | Durable atomic reservations, 60-second conservative leases, 4,096 keys per dimension and 8,192 reservations shared per database schema. See P2-B1 above. |
-| `InMemoryAuthFailureStore` | Separate normalized-email and canonical-IP keys, 5 failures/15 minutes, shared by registration failures, forgot requests and incorrect-password email changes. Successful registration/password check clears only email. Limited forgot requests retain generic 200 and suppress delivery. | Process-local synchronous map operations; only touched keys expire. No hard key cap/global cleanup or cross-process reservations. Concurrent async work can pass a check before another request records failure. |
-| Token consumption | Route/IP, reset and email verification: 10 attempts/15 minutes, including malformed input; 429 with remaining-window Retry-After. | Process-local synchronous admission; expired inactive keys pruned on requests, arrays bounded by 10, no hard map-key cap. Confirm-email-change has no equivalent consumption limiter. |
-| Verification resend | Email enabled: opaque user ID; disabled: canonical IP. One per minute and five/24 hours. | Process-local synchronous map; only touched keys expire, no hard map-key cap/global cleanup. Restart resets controls. |
-| Database `auth_tokens` issuance/consumption | User/purpose; supersedes unused same-purpose tokens. Verification/email change 24 hours, reset 30 minutes; hashed tokens, single use. | Durable transactions with user-row serialization and conditional consumption; cross-instance PostgreSQL locking/SQLite transaction. Not a frequency limiter. No dedicated expired/used-token GC or hard total-row cap. |
-| `HashQueue` | Process-wide, keyless: 2 active and 8 waiting native operations; saturation generic 503/Retry-After 1. | In-process bounded queue, finally releases permits; no wait TTL/client-abandonment lease or distributed cap. Restart drops pending work. Native scrypt stays 16384/8/5, maxmem 34 MiB, outside DB transactions. |
-| Adjacent import limiter | Opaque user ID, 10 imports/hour. | Process-local synchronous map; globally prunes hour-idle users, no hard active-key cap. Not an authentication control. |
+| `AUTH_WORK_PER_MINUTE` | 2..512 | Total work-admission units per rolling minute across the deployment. |
+| `AUTH_WORK_PER_CLIENT_MINUTE` | 2..512 | Work-admission units per canonical IP per rolling minute. |
+| `AUTH_WORK_PENDING` | 1..64 | Deployment-wide pending work reservations. |
+| `AUTH_REGISTER_PER_IP_HOUR` | 1..512 | Successful/pending registrations per canonical IP per rolling hour. |
+| `AUTH_REGISTER_PER_HOUR` | 1..512 | Successful/pending registrations across the deployment per rolling hour. |
 
-Successful-registration volume, distributed spraying, email-change confirmation consumption, IPv6 rotation and the remaining stores' restart/storage gaps remain. Only login has durable protection; this inventory does not claim authentication-wide coverage.
+There are no production defaults. Non-production fixtures use generous 512-unit/registration limits and 64 pending reservations; these are not recommended deployment quotas. Fixed numeric legacy, resend and token-attempt policies preserve established behavior; the new confirmation limit uses comparable bearer-token endpoint parity. The 512-entry ceiling bounds per-key state and is not evidence that 512 registrations/hour is adequate for a campus. If representative enrollment exceeds the supported ceiling, capacity design must be revisited before production. Choose actual values using authorized hosting measurements, instance count, legitimate shared-network signup bursts and a recovery/fairness plan. Both work windows require at least two units so a supported weaker-record login can be admitted when its window clears.
 
-| P2-B option | Evaluation |
-|---|---|
-| Existing PostgreSQL | Selected for P2-B1, using the existing driver and migration 013. Evaluate reuse before adding services; account for shared-row contention and database outages. |
-| Dedicated shared limiter/KV | Not introduced. Consider only if measurements justify isolation/latency advantages; infrastructure, dependencies and explicit persistence/failover guarantees would require separate authorization. |
-| Verified infrastructure controls | Still needed to complement application admission/DDoS defenses across every ingress path. They do not replace user/purpose-aware counters and require separate hosting authorization. |
+All new partitions bind a domain-separated fingerprint of these settings as well as the existing HMAC key. Mismatched instances fail closed. Changing configuration/key is a coordinated maintenance decision that must preserve or deliberately drain active histories and reservations; changing environment settings alone does not silently grant fresh buckets. No reset/rotation tool or real configuration is supplied here.
 
-P2-B2 is a proposal only:
+Global admission limits rotating IPs and distributed password spraying at the application boundary, including repeated otherwise-valid operations. It also creates a shared budget that an attacker can consume to deny service. Canonicalization does not prevent IPv6 address rotation. This stage deliberately adds neither guessed account-wide lockouts nor broad /64 bans, and it cannot replace verified edge/hosting controls or prevent every distributed attack. Production fairness and capacity remain unresolved operational decisions.
 
-- Port existing registration-failure, forgot and password-protected-change controls with their **5/15-minute** initial policy, but evaluate purpose isolation so an unauthenticated route cannot lock an account's unrelated actions. Avoid a hard global-email login lockout; preserve legitimate access from another IP and successful-login own-pair clearing.
-- Add successful-registration admission separately from failed-credential accounting. Shared campus/NAT networks make a guessed small per-IP signup quota unsafe. The local benchmark is not evidence of legitimate signup volume; choose new per-client/time/global values only after an authorized workload/fairness study. Do not infer new production quotas from these microbenchmarks.
-- Port reset/verification consumption at **10 attempts/IP/purpose/15 minutes**. Evaluate that same initial limit for email-change confirmation because it is a comparable bearer-token endpoint, subject to separate approval. Keep reset expiry at **30 minutes** and verification/change at **24 hours**.
-- Port enabled resend at **one/minute and five/day/user**, and disabled-demo resend with its existing canonical-IP behavior and identical responses. Keep forgot generic and suppress token creation/delivery when limited or disabled.
-- Coordinate expensive-work admission before hashing/token delivery using leases and bounded per-client/deployment reservations. Preserve the existing **2 active / 8 waiting per process** while measuring an appropriate multi-instance deployment budget; do not multiply or weaken hash costs, or silently use local counters on outage. New global numeric rate/volume policies require separate authorization.
-- Address distributed spraying with purpose-separated aggregate signals and admission/backpressure, considering account-targeted denial of service. Canonicalization does not stop IPv6 address rotation. Do not introduce broad /64 denial or a hard account-wide lock without evidence of prefix/shared-network behavior and a recovery/fairness plan.
-- Add bounded expired/used authentication-token cleanup with appropriate expiry/lookup indexes, preserving unexpired usable tokens and single-use/session-revocation semantics. Batch size, schedule and physical retention must be approved against measured backlog and P4 audit/privacy requirements. P2-B1 cleanup touches only its own tables.
-- Keep the import limiter separate: its existing **10/hour/user** policy protects a different workload and should not consume login budgets. Reusing storage primitives can be evaluated independently.
+### Coordination, leases and cancellation
 
-Expect a separately authorized migration (normally 014) for additional policy dimensions, bounds, token-cleanup indexes and any aggregate reservations; 013 deliberately permits login scopes only. Reuse the dedicated HMAC mechanism with new domains, define per-policy storage/retention and recovery compatibility, and test two real instances/processes, crashes, atomic mixed-scope admission, outages, shared-network fairness, spraying/rotation and bounded cleanup. No new provider or infrastructure is justified by P2-B1 alone. No other authentication/import route is modified here, and actual hosted ingress/performance remains unverified.
+Migration **014_auth_abuse_policies.sql** is additive. It preserves 001–013 byte-for-byte, all migration-013 keys/reservations/bindings and existing users/study data. The original login coordinator remains separate. New route and expensive-work coordination each use their own fixed control row. Requests do not mechanically serialize on the login row; new-policy startup binds the existing key once, then checks it without taking that row's lock.
+
+Lock order is **login or route coordinator → work coordinator → user → token/session**. Token-only operations take user before token. No path takes a coordinator after acquiring a user lock. Nested finalization uses the same bounded transaction facade and database connection; no pool re-entry or independently committed inner transaction occurs. Database time is read after locking. No password derivation or external email/network delivery occurs under these locks. Transactions retain the two-second deadline and PostgreSQL's bounded five-second pool acquisition. SQLite reads now yield and retry busy/exclusive-lock contention for at most two seconds, following actual two-process mixed-workload evidence; bounded transactions also retry a busy COMMIT within their original deadline without rerunning the mutation. A held reader past the deadline causes rollback. Independent-connection regressions prove both recovery and rollback. This follows [SQLite's documented busy-COMMIT semantics](https://www.sqlite.org/lang_transaction.html), and is database resilience, not a new CRUD rate policy.
+
+Reservations have sixty-second leases and unique IDs. Duplicate/missing IDs cannot rerun mutations or settle a reused slot. Success mutations commit with required finalization; expired work cannot publish an authorized result. Registration/legacy abandoned reservations are conservatively charged once at lease expiry. Work units are charged at admission, never refunded for cancellation, queue saturation or infrastructure failure; expired abandoned work also receives one conservative charge at expiry. Incorrect-password histories remain separate from that total-work accounting. Trusted requests already disconnected before invoking expensive work release reservations; disconnect after admission cannot repeatedly obtain free work.
+
+The unchanged local queue remains the hard **two active/eight waiting per process** native-work boundary. Queued/running native work is not remotely revoked by a database lease, and native scrypt is not assumed to stop on client disconnect or worker lease expiry. The new pending budget therefore is **not a strict global concurrent-native-hash guarantee**. Late authorization is fenced and total admissions remain accounted, but expired work can overlap newer work. A process termination releases native resources; bounded lease reconciliation prevents permanent pending lockouts. Health/event-loop/hosting capacity still needs measurement.
+
+A lost commit acknowledgement returns no success cookie or email. The database may nevertheless have committed the complete account/session/security transaction; an unknown random session is not usable without its unpublished cookie. A retry can therefore encounter an existing account. Tests distinguish this uncertainty from a proven rollback and do not claim that a 503 guarantees no committed rows.
+
+### Storage, privacy and cleanup
+
+New tables are `auth_policy_control`, `auth_policy_keys`, `auth_policy_reservations` and `auth_policy_claims`. Eleven fixed policy scopes have 4,096 fixed key slots each, except the two deployment-global scopes have one slot each: **36,866 keys**. Each of two partitions permits at most **8,192 reservations**, with at most two foreign-key claims per reservation: **16,384 reservations**, **32,768 claims**, **two control rows**. Added maximum: **86,020 live rows**; including migration 013: **102,405 live abuse-control rows**. Integer checks, scope restrictions, unique slots/identities, bounded payloads and foreign keys enforce the logical bounds. Histories contain at most 5 legacy/resend, 10 token-attempt or 512 configurable-budget timestamps; SQL also caps history text at 16,384 characters. Pending counters are bounded at 512; the application enforces tighter policy and work-pending limits.
+
+Admission never evicts active histories. Saturated keys/reservations return controlled capacity rejection (normally Retry-After 60); pending-budget rejection retries after one second and exhausted rolling budgets report their window. Rejection commits safe expiry reconciliation instead of rolling it back. Each transaction reconciles at most eight globally expired reservations plus eight per touched dimension (**24 maximum**) and deletes up to eight expired, non-pending keys per scope (**72 route/16 work maximum**). The non-overlapping thirty-second background sweep handles eight reservations per partition; touched-key reconciliation prevents unrelated backlog from stranding a client. Expiry is enforced on access; physical reclamation can lag under backlog, downtime or outage. This is not a physical disk/WAL/MVCC quota.
+
+Only versioned, domain-separated HMAC identifiers and bounded security metadata are stored; never raw emails, IPs, forwarding chains, passwords or authentication tokens. Work/client scopes use only P2-A's canonical identity. Resend-user keys use opaque IDs before HMAC. Security histories survive logout/account deletion until expiry and cleanup so those actions cannot reset admission. P4 must define least-privilege access, secret/configuration custody, backup retention, vacuum/disk monitoring, audit retention and coordinated rotation. These records are pseudonymous, not anonymous.
+
+Authentication-token cleanup uses the new `(expires_at,id)` and `(used_at,id)` indexes; `(user_id,purpose,used_at)` also supports issuance/profile lookups. A separate, non-overlapping minute timer deletes at most **64 tokens expired for at least 24 hours plus 64 consumed for at least 24 hours** in a bounded transaction, outside all limiter control rows. That modest troubleshooting retention is not an audit archive. Recent expired/consumed records remain until their retention boundary; active unexpired unused tokens are never deleted. Deletion cannot revive a consumed/expired/superseded token: a missing token is invalid, and rollback never restores removed records. Reset remains **30 minutes**; verification/email change remain **24 hours**. Superseded unused tokens retain the existing immediate removal policy.
+
+Cleanup is bounded work, not a hard cap on `auth_tokens` or user rows. Issuance/consumption/backlog can exceed a single worker's 128-row/minute cleanup capacity; production backlog/retention/storage monitoring and P4 capacity review remain necessary. Concurrent issuance and consumption, cleanup boundaries, single use, sessions and foreign keys are tested on both dialects using synthetic data.
+
+### Recovery and evidence
+
+The immutable proposed recovery checkpoint is **P2-B1 `40c824122b2653534c59cf2011b704a34702209a`**. `node scripts/test-rollback.mjs` builds the exact archive with its own manifests/lockfiles and exercises **P2-B2 → P2-B1 → P2-B2** on disposable SQLite and PostgreSQL databases, alongside all six historical/current scenarios. It checks 014 compatibility, HMAC/configuration state, pending reservations/new histories, p=5 readers/writers, sessions, ownership, study data, migration history, guards and foreign keys. Existing durable login enforcement continues during P2-B1 recovery and new policy enforcement resumes afterward. Removed obsolete tokens stay absent; active tokens stay intact.
+
+P2-B1 lacks the new authentication-wide policies and token cleanup. Recovery therefore requires a separately verified maintenance/access restriction or a forward corrective release; it is not unrestricted equivalent protection. Earlier P2-A/P1-A recovery limitations still apply. Do not perform down-migrations, restore removed tokens, reset counters, rotate the HMAC key or advertise a newly rebuilt image as the tested artifact. Images remain local and are not published. Actual hosting/recovery boundaries are unverified.
+
+Run `node scripts/benchmark-auth-policies.mjs` for paired immutable-P2-B1/current Docker measurements. It uses two real app processes, real native p=5 work and the unchanged per-process queues. Each isolated application container has two CPUs, 512 MiB and no swap; local PostgreSQL 16 Alpine has one CPU/512 MiB/no swap. Both versions use the same fixture-owned proxy sockets/canonical identities, thirty rounds after three warm-ups, eight auth operations plus one authenticated study read per round, overlapping bounded cleanup and health probes, followed by a 32-request password-work burst. Successful-response timings are separate from all-response timings and every response code is recorded; old SQLite busy failures are not counted as fast successes. Component timings include nested finalization, so they must not be summed. Evidence and image identities are stored outside Git; containers, isolated schemas and networks are removed. Actual hosted latency, memory, ingress and capacity remain unverified.
+
+### Paired mixed-workload measurements
+
+Measured locally on **29 November 2026** with `node scripts/benchmark-auth-policies.mjs`: Intel i7-1165G7 host/eight logical CPUs/about 16 GiB RAM; Node **22.23.5 Alpine** in a two-CPU/512-MiB/no-swap application container. PostgreSQL 16 Alpine had its own one-CPU/512-MiB/no-swap container. Each version used two real application processes, three warm-up rounds and thirty measured rounds: **240 auth requests plus 30 study reads**, cleanup on every round (more aggressive than production timers), and 50-ms health probes. A separate 32-login burst and recovery login followed. Runs were sequential in baseline/candidate order, not randomized/interleaved; host variation and different successful-work mixes prevent attributing whole-request differences solely to SQL changes. These are synthetic local capacity observations, not hosted performance or a production quota recommendation.
+
+| Database/version | Auth success / 240 | Study success / 30 | Attempted auth operations/s | Successful login median / p95 / max ms | Health median / p95 / max ms |
+|---|---:|---:|---:|---|---|
+| SQLite/P2-B1 | 175 | 13 | 23.11 | 287.7 / 522.3 / 579.3 (29 samples) | 3.28 / 49.08 / 278.29 |
+| SQLite/P2-B2 | 240 | 30 | 14.53 | 478.9 / 590.3 / 596.4 (30 samples) | 4.89 / 66.79 / 591.31 |
+| PostgreSQL/P2-B1 | 240 | 30 | 12.61 | 620.9 / 805.5 / 837.4 (30 samples) | 5.00 / 51.17 / 103.91 |
+| PostgreSQL/P2-B2 | 240 | 30 | 14.37 | 465.9 / 686.0 / 686.9 (30 samples) | 3.11 / 50.59 / 58.10 |
+
+Every non-successful response in the normal mixed workload is recorded below. Failed old-version SQLite work is never counted as a fast successful operation. Generic forgot-password HTTP 200 preserves its privacy contract and is not proof of delivery.
+
+- SQLite/P2-B1: studyRead: 17 HTTP 500; resend: 16 HTTP 500; confirmation: 15 HTTP 500; reset: 16 HTTP 500; registration: 16 HTTP 500; login: 1 HTTP 503; emailChange: 1 HTTP 500; failed background-cleanup operations: **0**.
+- SQLite/P2-B2: none; failed background-cleanup operations: **0**.
+- PostgreSQL/P2-B1: none; failed background-cleanup operations: **0**.
+- PostgreSQL/P2-B2: none; failed background-cleanup operations: **0**.
+
+PostgreSQL candidate attempted throughput was **14.0% higher** than its paired baseline in this final run; an earlier pre-final paired run measured about 10% lower throughput. This variation does not establish a reproducible performance gain. Both final candidate runs completed every normal operation and cleanup successfully. SQLite throughput has a different successful-work mix, so an attempted-rate comparison alone is misleading. Health-probe maximums were 591.31 ms SQLite and 58.10 ms PostgreSQL, and normal-login medians still exceed 300 ms. SQLite remains a local/single-host option, not the intended hosted shared store. No password or queue setting was weakened.
+
+An initial mixed run exposed repeated empty cleanup queries. The implementation skips targeted reservation probes when the indexed global expiry query is empty, and uses one indexed key-expiry probe before per-scope deletions. It preserves cleanup limits and fairness. Independent SQLite readers also exposed busy COMMIT failures; bounded transactions now retry COMMIT within their original deadline without repeating the mutation, or roll back on deadline. Deterministic independent-connection regressions cover both outcomes. A separate PostgreSQL regression holds the route coordinator while login and work admission succeed, proving cheap-route coordination does not unnecessarily acquire the login coordinator. Work-dependent completions still intentionally coordinate with the shared work row. These corrections do not establish production capacity.
+
+Component timings include contention and the subsequent burst/recovery; **median / p95 / max ms** below. Counts include rejected admissions. Nested completion timings must not be summed.
+
+| Component | SQLite P2-B2 (calls) | PostgreSQL P2-B2 (calls) |
+|---|---|---|
+| Login admission | 73.03 / 591.57 / 620.37 (63) | 48.36 / 604.20 / 689.41 (63) |
+| Login completion | 12.75 / 364.76 / 541.97 (63) | 13.10 / 79.28 / 84.34 (63) |
+| New route reservation admission | 14.57 / 110.02 / 129.39 (120) | 33.45 / 72.18 / 92.24 (120) |
+| New route completion | 9.37 / 60.39 / 79.31 (120) | 14.71 / 65.44 / 113.72 (120) |
+| Total-work admission | 16.16 / 107.56 / 285.39 (153) | 12.35 / 622.22 / 954.77 (153) |
+| Total-work completion | 2.46 / 52.56 / 99.15 (153) | 8.49 / 98.55 / 587.36 (153) |
+| Request-budget transaction | 31.84 / 118.04 / 136.16 (120) | 47.25 / 79.83 / 143.72 (120) |
+| Combined background cleanup | 29.13 / 31.84 / 32.82 (30) | 65.19 / 135.24 / 159.89 (30) |
+
+P2-B1 login admission was 39.11 / 403.80 / 428.46 ms SQLite and 80.20 / 1260.16 / 1472.03 ms PostgreSQL; completion was 11.13 / 66.23 / 317.97 and 13.39 / 508.29 / 699.81 ms (63/63 calls). Old combined cleanup was 6.60 / 14.19 / 23.12 and 12.14 / 55.98 / 73.26 ms; it had no authentication-token cleanup.
+
+Successful current HTTP timings, **median / p95 / max ms (sample count)**:
+
+| Route | SQLite P2-B2 | PostgreSQL P2-B2 |
+|---|---|---|
+| registration | 485.1 / 599.5 / 623.7 (30) | 515.3 / 783.4 / 820.0 (30) |
+| reset | 461.3 / 567.2 / 595.2 (30) | 477.7 / 671.5 / 764.9 (30) |
+| emailChange | 516.9 / 615.2 / 650.7 (30) | 495.1 / 704.9 / 788.8 (30) |
+| forgot | 152.8 / 179.5 / 180.9 (30) | 81.5 / 163.5 / 168.7 (30) |
+| verification | 154.8 / 179.9 / 181.1 (30) | 65.5 / 137.3 / 146.9 (30) |
+| resend | 98.8 / 183.4 / 189.3 (30) | 50.4 / 86.6 / 92.2 (30) |
+| confirmation | 102.0 / 182.9 / 188.4 (30) | 74.1 / 137.3 / 157.3 (30) |
+| studyRead | 126.9 / 177.6 / 181.1 (30) | 7.5 / 21.1 / 21.6 (30) |
+
+Every process reached **two active/eight waiting** during the burst and recovered to zero; the recovery login succeeded in all four runs. Queue-saturation responses are separate from the normal workload.
+
+| Database/version | Burst 401 / 503 | Burst seconds | Maximum individual app RSS MiB | Maximum per-app event-loop p95 / max ms |
+|---|---|---:|---:|---|
+| SQLite/P2-B1 | 20 / 12 | 2.80 | 122.3 | 38.08 / 303.04 |
+| SQLite/P2-B2 | 23 / 9 | 3.55 | 126.9 | 49.51 / 552.08 |
+| PostgreSQL/P2-B1 | 24 / 8 | 4.42 | 122.2 | 48.92 / 88.34 |
+| PostgreSQL/P2-B2 | 26 / 6 | 3.34 | 125.6 | 49.05 / 70.98 |
+
+These are individual process measurements, not total container/host peaks; PostgreSQL and the benchmark coordinator are excluded. Storage allocation below means whole SQLite file bytes, or PostgreSQL authentication/session tables including indexes. MVCC/index/page allocation need not shrink with deletion; these are not maximum-capacity disk sizes.
+
+| Database/version | Allocated bytes before → after | End-of-run auth_token rows |
+|---|---|---:|
+| SQLite/P2-B1 | 1,568,768 → 1,630,208 | 4,290 |
+| SQLite/P2-B2 | 2,326,528 → 2,326,528 | 2,215 |
+| PostgreSQL/P2-B1 | 1,982,464 → 2,367,488 | 4,327 |
+| PostgreSQL/P2-B2 | 3,080,192 → 4,186,112 | 2,215 |
+
+All new reservations/claims were empty at completion. Separate 4,096-key and 8,192-reservation regression fixtures prove hard bounds. No production data was involved. Temporary image/metric evidence is outside Git; benchmark schemas, containers and networks were removed.
+
+### Copyable P1–P2 draft PR amendment
+
+```text
+Production-hardening checkpoint: P1-A, P1-B, P2-A, P2-B1 and P2-B2
+
+Historical Q1–Q3/R-01–R-04 release-review evidence remains historical. This checkpoint does not authorize production use, merge, deployment or marking the draft PR ready.
+
+P1-A added versioned bounded scrypt readers and compatibility/benchmark evidence. P1-B activates N=16384/r=8/p=5 writes and opportunistic upgrades, preserving supported readers, 34 MiB maxmem and two-active/eight-waiting queues.
+
+P2-A makes ingress trust explicit and uses canonical client identity; actual hosted proxy/TLS verification is outstanding. P2-B1 makes login pair/IP failures and leases durable with additive migration 013 and stable HMAC identifiers. P2-B2 adds durable remaining-route policies, successful-registration budgets, separate aggregate password-work admission, cancellation accounting, additive migration 014 and indexed bounded token cleanup. No real mail provider is configured; disabled-mail behavior and 30-minute reset expiry remain intact.
+
+New production work/registration settings require explicit evidence-based capacity and shared-network decisions; there are no production defaults. Pending leases are not a strict global native-hash concurrency guarantee. Logical abuse-row bounds are not physical database quotas. Preserved shared legacy email/IP behavior still carries account-targeted and campus-network denial-of-service trade-offs.
+
+Validation covers SQLite/PostgreSQL, actual independent connections/processes, restart/crash/late completion, cancellation, outages/uncertain commits, token/session races, privacy, storage bounds and migration reliability. The original import kit and complete Edge suite are retained. Paired mixed-workload benchmarks and all eight recovery scenarios provide local evidence, not hosted-performance or delivery proof; attach the current exact-commit command counts, image identities and push/PR CI links from the stage report.
+
+Immutable P2-B1 recovery is 40c824122b2653534c59cf2011b704a34702209a. Its login enforcement survives recovery, but newer policies require a verified external maintenance boundary or a forward correction. Obsolete token deletion is not undone by application rollback. Earlier checkpoints have additional security restrictions.
+
+P3 account lifecycle and P4 privacy/operations work remain separately authorized future work. Main is unchanged; PR #1 remains draft with automatic merge disabled. Real-user production remains NO-GO.
+```
 
 ## Known limits
 Frontend mutations report success or failure explicitly. Failed class, task and course creation retains the draft; pending submissions are disabled and are never retried automatically. Initial datasets load independently, with unavailable data distinguished from an empty result and a Retry loading action. Semester edits remain visibly unsaved after failure. Task and course mutations are ordered per record and use authoritative server snapshots; obsolete attendance-week and previous-session responses are ignored.
@@ -387,7 +514,7 @@ Logout and account changes are synchronized across tabs using BroadcastChannel w
 
 Notification deduplication history uses only the opaque user ID in its storage key. The old shared key is removed on startup and logout. The app closes notifications it created when an account is cleared, where the browser API permits; the operating system's notification history is outside the app's control.
 
-- Login limits count five failed attempts per normalized email/IP pair and 30 per IP across emails in a rolling 15-minute window, with durable shared reservations and storage bounds described above. Other authentication counters remain in memory and reset on restart/deploy; they are not distributed. IP protection still depends on trustworthy resolved client IPs; live Render forwarding behavior remains unverified.
+- Login limits count five failed attempts per normalized email/IP pair and 30 per IP across emails in a rolling 15-minute window. The authentication-wide durable policies, shared reservations, storage bounds and capacity trade-offs are described above. Import throttling remains process-local. IP protection still depends on trustworthy resolved client IPs; live Render forwarding behavior remains unverified.
 - Reset and email-verification token consumption each allow ten attempts per IP per 15 minutes, including malformed requests. Limited requests return 429 with `Retry-After`.
 - Free hosts can sleep or restart, and their limits can change. Use hosted PostgreSQL and review your provider's current plan before sharing the demo.
 

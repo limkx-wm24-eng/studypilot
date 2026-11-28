@@ -9,6 +9,8 @@ import { openTestDb } from './support/database.js';
 import type { Email, Mailer } from '../src/mailer.js';
 import type { Database } from '../src/db.js';
 import { startSyntheticIngress, syntheticIngressConfig } from './support/syntheticIngress.ts';
+import { AuthPolicies } from '../src/authPolicies.js';
+import { clockedDatabase } from './support/durableLogin.js';
 
 let server: Server;
 let proxy: Awaited<ReturnType<typeof startSyntheticIngress>>;
@@ -40,7 +42,7 @@ before(async () => {
   process.env.APP_URL = 'https://studypilot.example.test';
   db = await openTestDb();
   mailer = new MemoryMailer();
-  const app = createApp(db, { mailer, ingress: syntheticIngressConfig() });
+  const app = createApp(db, { mailer, ingress: syntheticIngressConfig(), authPolicies: new AuthPolicies(clockedDatabase(db, () => Date.now())) });
   proxy = await startSyntheticIngress(app);server=proxy.server;base=proxy.base;
 });
 after(async () => {

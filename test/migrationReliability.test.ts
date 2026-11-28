@@ -63,7 +63,7 @@ if(testDialect==='sqlite') {
       if(['update','both','incorrect-definition'].includes(missing))await db.exec('DROP TRIGGER classes_name_update_limit');
       if(missing==='incorrect-definition')await db.exec('CREATE TRIGGER classes_name_update_limit BEFORE UPDATE OF name ON classes BEGIN SELECT 1; END;');
       const before=await snapshot(db);await migrate(db,'sqlite');assert.equal(await snapshot(db),before);
-      const ledger=await db.all('SELECT * FROM schema_migrations ORDER BY id');assert.equal(ledger.length,12);
+      const ledger=await db.all('SELECT * FROM schema_migrations ORDER BY id');assert.equal(ledger.length,13);
       await migrate(db,'sqlite');assert.deepEqual(await db.all('SELECT * FROM schema_migrations ORDER BY id'),ledger);
       await db.transaction(tx=>tx.exec(repair));assert.equal(await snapshot(db),before);
       await guards(db,ids);
@@ -157,7 +157,7 @@ if(testDialect==='postgres') {
       assert.equal(pids.size,2);assert.equal(arrivals,2);assert.equal(ddl,1);
       if(before!==undefined)assert.equal(await snapshot(db),before);
       else for(const table of ['users','classes','tasks','slots','attendance','courses'])assert.deepEqual(await db.all(`SELECT * FROM ${table}`),[]);
-      const ledger=await db.all('SELECT id FROM schema_migrations');assert.equal(ledger.length,12);assert.equal(new Set(ledger.map(row=>row.id)).size,12);
+      const ledger=await db.all('SELECT id FROM schema_migrations');assert.equal(ledger.length,13);assert.equal(new Set(ledger.map(row=>row.id)).size,13);
       if(ids)await guards(db,ids);
     }finally{await peer?.close();await db.close();}
   });
@@ -173,7 +173,7 @@ if(testDialect==='postgres') {
         });return{child,ready:ready.promise,started};
       };
       const a=spawn(),b=spawn();await Promise.race([Promise.all([a.ready,b.ready]),Promise.all([a.started,b.started])]);a.child.send('go');b.child.send('go');
-      const outcomes=await Promise.all([a.started,b.started]);assert.notEqual(outcomes[0].pid,outcomes[1].pid);assert.deepEqual(outcomes.map(x=>x.entries),[12,12]);
+      const outcomes=await Promise.all([a.started,b.started]);assert.notEqual(outcomes[0].pid,outcomes[1].pid);assert.deepEqual(outcomes.map(x=>x.entries),[13,13]);
       await Promise.all(children.map(child=>new Promise<void>(done=>{if(child.exitCode!==null)done();else child.once('exit',()=>done());})));
     }finally{for(const child of children)if(child.exitCode===null)child.kill();await db.close();}
   });
@@ -199,14 +199,14 @@ if(testDialect==='postgres') {
       const accelerated=wrap(peer,tx=>({...tx,exec:sql=>tx.exec(sql.startsWith('SET LOCAL lock_timeout')?"SET LOCAL lock_timeout = '100ms'; SET LOCAL statement_timeout = '2s'":sql)}));
       await assert.rejects(migrate(accelerated,'postgres'),(error:any)=>error.code==='55P03');
       assert.deepEqual(await peer.all('SELECT id FROM schema_migrations'),[]);
-      release.resolve();await holding;await migrate(peer,'postgres');assert.equal((await peer.all('SELECT id FROM schema_migrations')).length,12);
+      release.resolve();await holding;await migrate(peer,'postgres');assert.equal((await peer.all('SELECT id FROM schema_migrations')).length,13);
     }finally{release.resolve();await holding;await peer.close();await db.close();}
   });
   test('R-03 advisory locks do not serialize unrelated disposable schemas',async()=>{
     const first=await openTestDb(0),second=await openTestDb(0),locked=barrier(),release=barrier();
     const holding=first.transaction(async tx=>{await tx.get("SELECT pg_advisory_xact_lock(hashtext('studypilot:migrations:' || current_database()), hashtext(current_schema()))");locked.resolve();await release.promise;});
     await locked.promise;
-    try{await migrate(second,'postgres');assert.equal((await second.all('SELECT id FROM schema_migrations')).length,12);}
+    try{await migrate(second,'postgres');assert.equal((await second.all('SELECT id FROM schema_migrations')).length,13);}
     finally{release.resolve();await holding;await second.close();await first.close();}
   });
   test('R-03 terminating a migration process rolls back DDL/history and releases its lock',async()=>{

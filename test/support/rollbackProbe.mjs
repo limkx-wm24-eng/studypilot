@@ -58,6 +58,19 @@ try{
     }else if(command.op==='abuse-snapshot'){
       const state={};for(const table of ['auth_abuse_control','auth_abuse_keys','auth_abuse_reservations'])state[table]=await db.all(`SELECT * FROM ${table} ORDER BY 1,2`);
       result={checksum:createHash('sha256').update(JSON.stringify(state)).digest('hex'),pending:state.auth_abuse_reservations.length,keys:state.auth_abuse_keys.length};
+    }else if(command.op==='policy-seed'){
+      const {AuthPolicies,cleanupAuthTokens}=await import('/app/dist/authPolicies.js');const policy=new AuthPolicies(db);
+      for(let i=0;i<10;i++)await policy.request([{policy:'confirm',values:['127.0.0.1']}],async()=>{});
+      const failure=await policy.legacy('synthetic-policy@example.test','203.0.113.98');await failure.finish('incorrect');
+      await policy.expensive('203.0.113.99'); // Deliberately pending across the handoff.
+      const user=(await db.get("SELECT id FROM users WHERE email='new@example.test'")).id,now=Date.now(),day=86400000;
+      for(const [id,purpose,expires,used]of[['removed-expired','password_reset',now-day-1,null],['removed-consumed','verify',now+day,now-day-1],['preserved-live','verify',now+day,null]])await db.run('INSERT INTO auth_tokens(id,user_id,purpose,token_hash,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?)',[id,user,purpose,createHash('sha256').update(`synthetic-${id}`).digest('hex'),expires,used,now-2*day]);
+      assert.deepEqual(await cleanupAuthTokens(db),{expired:1,consumed:1});result={seeded:true,obsoleteTokensRemoved:2};
+    }else if(command.op==='policy-snapshot'){
+      const state={};for(const table of ['auth_policy_control','auth_policy_keys','auth_policy_reservations','auth_policy_claims'])state[table]=await db.all(`SELECT * FROM ${table} ORDER BY 1,2`);
+      const live=await db.all("SELECT * FROM auth_tokens WHERE id='preserved-live'");assert.equal(live.length,1);
+      assert.equal((await db.all("SELECT id FROM auth_tokens WHERE id IN ('removed-expired','removed-consumed')")).length,0);
+      result={checksum:createHash('sha256').update(JSON.stringify(state)).digest('hex'),pending:state.auth_policy_reservations.length,keys:state.auth_policy_keys.length,liveTokenChecksum:createHash('sha256').update(JSON.stringify(live)).digest('hex'),obsoleteTokensAbsent:true};
     }else if(command.op==='snapshot'){
       const records={};for(const row of await db.all('SELECT email,password_hash FROM users ORDER BY email')){
         const value=String(row.password_hash),profile=value.startsWith('scrypt$v1$N=16384,r=8,p=5$')?'stronger':value.startsWith('scrypt$v1$N=16384,r=8,p=1$')?'current':value.startsWith('scrypt$v1$N=8192,r=8,p=1$')?'older':'legacy';

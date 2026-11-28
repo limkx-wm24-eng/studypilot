@@ -316,7 +316,7 @@ test(`durable login (${testDialect}): unavailable admission prevents hashing; st
   const service=new Counting(),h=await securityHarness(false,false,service),transaction=h.db.transaction.bind(h.db);let down=true;
   try{
     const account=await h.register();
-    h.db.transaction=(op,options)=>{if(down)return Promise.reject(new Error('Synthetic unavailable database'));return transaction(op,options);};
+    h.db.transaction=(op,options)=>transaction(tx=>op({...tx,run:async(sql,values=[])=>{if(down&&sql.startsWith('UPDATE auth_abuse_control'))throw new Error('Synthetic unavailable admission store');return tx.run(sql,values);}}),options);
     const failed=await h.send('POST','/api/auth/login',{email:account.email,password:'synthetic-password-123'});assert.equal(failed.status,503);assert.equal(failed.headers.get('Retry-After'),'1');assert.deepEqual(await failed.json(),{error:AUTH_BUSY_MESSAGE});assert.equal(failed.headers.getSetCookie().length,0);assert.equal(service.calls,0);
     assert.equal((await h.send('GET','/api/health')).status,200);assert.equal((await h.send('GET','/api/auth/me',undefined,account.cookie)).status,200);
     down=false;assert.equal((await h.send('POST','/api/auth/login',{email:account.email,password:'synthetic-password-123'})).status,200);

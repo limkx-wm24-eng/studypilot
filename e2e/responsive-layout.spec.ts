@@ -6,6 +6,8 @@ import { createApp } from '../src/app';
 import { LoginLimits } from '../src/loginLimits';
 import { loadAbuseConfig } from '../src/abuseStore';
 import { loadIngressConfig } from '../src/ingress';
+import { AuthPolicies, loadPolicyConfig } from '../src/authPolicies';
+import { hashPassword } from '../src/passwords';
 import { layout, layoutFixture, names, tab, taskName, widths } from './support/layout-fixture';
 
 test.use({ serviceWorkers: 'block' });
@@ -51,10 +53,14 @@ for (const [width, height] of widths) test(`long-name reflow and reachable contr
 
 test('a genuine pre-migration 70-character legacy name reflows without rewriting data', async ({ browser }, info) => {
   const db = await openDb(':memory:', { databaseUrl: '', migrationsThrough: 9 });
-  const server = createApp(db, { ingress: loadIngressConfig({INGRESS_MODE:'direct'}), loginLimits: new LoginLimits(db, loadAbuseConfig({AUTH_RATE_LIMIT_KEY:'17'.repeat(32)})), mailer: { enabled: false, async send() {} } }).listen(0, '127.0.0.1'); await new Promise<void>(resolve => server.once('listening', resolve)); const address = server.address(); if (!address || typeof address === 'string') throw Error('Synthetic fixture unavailable');
+  const syntheticConfig=loadAbuseConfig({AUTH_RATE_LIMIT_KEY:'17'.repeat(32)});
+  const server = createApp(db, { ingress: loadIngressConfig({INGRESS_MODE:'direct'}), loginLimits: new LoginLimits(db, syntheticConfig), authPolicies: new AuthPolicies(db,loadPolicyConfig({NODE_ENV:'test'}),syntheticConfig), mailer: { enabled: false, async send() {} } }).listen(0, '127.0.0.1'); await new Promise<void>(resolve => server.once('listening', resolve)); const address = server.address(); if (!address || typeof address === 'string') throw Error('Synthetic fixture unavailable');
   const context = await browser.newContext({ baseURL: `http://127.0.0.1:${address.port}`, serviceWorkers: 'block' }); const name = 'L'.repeat(70); const results = [];
   try {
-    const response = await context.request.post('/api/auth/register', { data: { email: `legacy-layout-${randomUUID()}@example.test`, password: 'synthetic-password-123' } }); expect(response.status()).toBe(201); const user = await response.json(); const id = randomUUID(); await db.run('INSERT INTO classes(id,user_id,name,color) VALUES(?,?,?,?)', [id, user.id, name, '#0f766e']); await migrate(db, 'sqlite');
+    const userId=randomUUID(),email=`legacy-layout-${randomUUID()}@example.test`;
+    await db.run('INSERT INTO users(id,email,password_hash) VALUES(?,?,?)',[userId,email,await hashPassword('synthetic-password-123')]);
+    const id = randomUUID(); await db.run('INSERT INTO classes(id,user_id,name,color) VALUES(?,?,?,?)', [id, userId, name, '#0f766e']); await migrate(db, 'sqlite');
+    const response=await context.request.post('/api/auth/login',{data:{email,password:'synthetic-password-123'}});expect(response.status()).toBe(200);
     const page = await context.newPage(); await page.goto('/'); await tab(page, 'classes');
     for (const [width, height] of widths) {
       await page.setViewportSize({ width, height }); results.push({ ...await layout(page), nameLength: name.length }); await expect(page.locator('.grow b')).toHaveText(name); const remove = page.getByRole('button', { name: `Delete ${name}`, exact: true });

@@ -116,9 +116,9 @@ test('P1 auth: stronger reset transaction failure preserves token, password and 
     const a=await h.register(),strong=await strongPasswordFixture();
     await h.db.run('UPDATE users SET password_hash=? WHERE id=?',[strong,a.user.id]);
     const token=await issueReset(h,a.user.id);
-    h.db.transaction=async op=>transaction(async db=>{await op(db);throw new Error('Synthetic reset rollback');});
+    h.db.transaction=async (op,options)=>transaction(async db=>{let consumed=false;const result=await op({...db,run:async(sql,values)=>{const changed=await db.run(sql,values);if(sql.startsWith('UPDATE auth_tokens SET used_at'))consumed=true;return changed;}});if(consumed)throw new Error('Synthetic reset rollback');return result;},options);
     const response=await h.send('POST','/api/auth/reset',{token,newPassword:'new-synthetic-password'});
-    assert.equal(response.status,500);assert.ok(await stored(h,a.user.id)===strong);
+    assert.equal(response.status,503);assert.ok(await stored(h,a.user.id)===strong);
     assert.equal((await h.db.get('SELECT used_at FROM auth_tokens WHERE id=?',[token]))!.used_at,null);
     assert.equal((await h.send('GET','/api/auth/me',undefined,a.cookie)).status,200);
   } finally {h.db.transaction=transaction;await h.close();}

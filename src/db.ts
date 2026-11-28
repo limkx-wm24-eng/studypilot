@@ -23,14 +23,35 @@ class SqliteDatabase implements Database {
 
   constructor(private readonly db: DatabaseSync) {}
 
+  private async read<T>(operation: () => T): Promise<T> {
+    const deadline = performance.now() + 2_000;
+    for (;;) {
+      if (performance.now() >= deadline) throw new Error('Database read wait expired');
+      const tail = this.transactionTail;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([tail, new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Database read wait expired')), Math.max(1, deadline - performance.now()));
+        })]);
+      } finally { clearTimeout(timer); }
+      if (tail !== this.transactionTail) continue;
+      try { return operation(); }
+      catch (error) {
+        const busy = typeof error === 'object' && error !== null && 'errcode' in error && [5, 6].includes(Number(error.errcode) & 255);
+        if (!busy || performance.now() >= deadline) throw error;
+        // Another process may briefly hold SQLite's commit/exclusive lock.
+        // Yield; a synchronous SQLite busy_timeout would freeze health probes.
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    }
+  }
+
   async all<T extends DbRow>(sql: string, values: readonly DbValue[] = []): Promise<T[]> {
-    await this.transactionTail;
-    return this.db.prepare(sql).all(...values) as T[];
+    return this.read(() => this.db.prepare(sql).all(...values) as T[]);
   }
 
   async get<T extends DbRow>(sql: string, values: readonly DbValue[] = []): Promise<T | undefined> {
-    await this.transactionTail;
-    return this.db.prepare(sql).get(...values) as T | undefined;
+    return this.read(() => this.db.prepare(sql).get(...values) as T | undefined);
   }
 
   async run(sql: string, values: readonly DbValue[] = []): Promise<{ changes: number }> {
@@ -68,7 +89,7 @@ class SqliteDatabase implements Database {
       for (;;) {
         try { this.db.exec('BEGIN IMMEDIATE'); break; }
         catch (error) {
-          const busy = typeof error === 'object' && error !== null && 'errcode' in error && [5, 6].includes(Number(error.errcode));
+          const busy = typeof error === 'object' && error !== null && 'errcode' in error && [5, 6].includes(Number(error.errcode) & 255);
           if (!options || !busy || performance.now() >= deadline) throw error;
           await new Promise(resolve => setTimeout(resolve, 10));
         }
@@ -76,7 +97,17 @@ class SqliteDatabase implements Database {
       try {
         const result = await operation(transactionDb);
         if (performance.now() > deadline) throw new Error('Database transaction deadline expired');
-        this.db.exec('COMMIT');
+        for (;;) {
+          if (performance.now() > deadline) throw new Error('Database transaction deadline expired');
+          try { this.db.exec('COMMIT'); break; }
+          catch (error) {
+            const busy = typeof error === 'object' && error !== null && 'errcode' in error && [5, 6].includes(Number(error.errcode) & 255);
+            if (!options || !busy || performance.now() >= deadline) throw error;
+            // SQLITE_BUSY leaves this transaction active. Retry only COMMIT,
+            // never the operation, while the independent reader clears.
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+        }
         return result;
       } catch (error) {
         this.db.exec('ROLLBACK');
