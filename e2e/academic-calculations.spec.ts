@@ -20,7 +20,11 @@ test('P5-02/03/08/09 create F with fractional credits, mix A and pending, then u
   await expect(calculator(page)).toContainText('at least 3.5000');
   await expect(page.getByText(/StudyPilot Standard 4.00 Scale/)).toBeVisible();
   await expect(page.getByText(/Uses the official TAR UMT grade points/)).toHaveCount(0);
-  await expect(page.getByText(/A− = 3.7500/)).toContainText('F = 0.0000');
+  const scale = page.locator('.academic-scale');
+  await scale.locator('summary').click();
+  await expect(scale.getByRole('row', { name: 'A− 3.7500 GPA-bearing', exact: true })).toBeVisible();
+  await expect(scale.getByRole('row', { name: 'F 0.0000 Failed; credits count', exact: true })).toBeVisible();
+  await scale.locator('summary').click();
   for (const [name, credits, grade] of [['Synthetic failed course', '0.1', 'F'], ['Synthetic passed course', '0.1', 'A'], ['Synthetic pending course', '12', '']]) {
     await page.getByLabel('Course name', { exact: true }).fill(name);
     await page.getByLabel('Credit hours', { exact: true }).fill(credits);
@@ -79,12 +83,12 @@ test('P5-06 empty and invalid calculator strings withhold advice; intentional ze
   await open(page);
   for (const minimum of ['', '-1', '4.1', '1e309']) {
     await target(page, minimum, '20');
-    await expect(calculator(page).getByRole('alert')).toContainText('minimum desired CGPA between 0 and 4');
+    await expect(calculator(page).locator('.academic-input-error')).toContainText('minimum desired CGPA between 0 and 4');
     await expect(calculator(page)).not.toContainText('you need a credit-weighted future GPA');
   }
   for (const future of ['', '-0.1', '1e309']) {
     await target(page, '3', future);
-    await expect(calculator(page).getByRole('alert')).toContainText('future GPA-bearing credits of 0 or more');
+    await expect(calculator(page).locator('.academic-input-error')).toContainText('future GPA-bearing credits of 0 or more');
   }
   await target(page, '0', '20'); await expect(calculator(page)).toContainText('already secured');
 });
@@ -104,7 +108,7 @@ test('P5-10 invalid stored academic data explains unavailable calculations', asy
   await page.route('**/api/courses', route => route.fulfill({ json: [{ ...record(3, 'D'), id: 'synthetic-invalid' }] }));
   await open(page); await expect(cgpa(page)).toHaveText('—');
   await expect(page.getByText(/Academic calculation unavailable:.*unsupported grade/)).toBeVisible();
-  await expect(calculator(page).getByRole('alert')).toContainText('Current academic data is invalid');
+  await expect(calculator(page).locator('.academic-input-error')).toContainText('Current academic data is invalid');
   await expect(page.locator('main')).not.toContainText('NaN');
 });
 

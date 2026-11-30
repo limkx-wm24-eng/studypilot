@@ -452,6 +452,87 @@ p[role=status].toast{position:fixed;z-index:40;right:16px;bottom:16px;max-width:
 .timetable-import label{display:block;margin:8px 0}
 .timetable-import input:not([type=checkbox]),.timetable-import select,.timetable-import textarea{width:100%;box-sizing:border-box;min-height:44px}
 .timetable-import button,.timetable-import summary{min-height:44px}
+
+/* Academic presentation: recorded results and projections share existing tokens. */
+.academic-overview{margin-top:4px}
+.academic-overview>h2{margin-bottom:8px}
+.academic-stats .stat-card{min-width:0;overflow-wrap:anywhere}
+.academic-stats .stat-card b{font-size:32px;font-variant-numeric:tabular-nums}
+.academic-stats small{display:block;margin-top:6px;color:var(--mut);font-size:12px;font-weight:400}
+.academic-scale{margin:0 0 24px;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow)}
+.academic-scale summary{display:flex;min-height:56px;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 16px;padding:14px 18px;color:var(--pri);font-weight:700;cursor:pointer;list-style:disclosure-closed inside}
+.academic-scale summary::after{content:'+';font-size:22px;font-weight:400;line-height:1}
+.academic-scale[open] summary::after{content:'−'}
+.academic-scale-content{padding:0 18px 4px}
+.academic-scale table{min-width:0;width:100%;table-layout:fixed;margin-bottom:16px}
+.academic-scale caption{text-align:left;color:var(--mut);font-size:13px;padding:0 0 8px}
+.academic-scale th,.academic-scale td{padding:8px 6px;overflow-wrap:anywhere}
+.academic-scale th:first-child{width:20%}
+.academic-scale th:nth-child(2){width:25%}
+.academic-scale tbody th{color:var(--ink);border-bottom:1px solid var(--line)}
+.academic-scale td:nth-child(2){font-variant-numeric:tabular-nums}
+.academic-course-entry{padding:20px;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);box-shadow:var(--shadow)}
+.academic-course-entry h3{margin:0 0 8px}
+.academic-course-entry .hint{margin-bottom:16px}
+.academic-course-entry form{margin:0}
+.academic-course-fields{width:100%;display:grid;grid-template-columns:minmax(110px,1fr) minmax(160px,2fr) minmax(95px,.75fr) minmax(100px,.75fr) auto;align-items:end;gap:12px;margin:0}
+.academic-course-fields>label{min-width:0}
+.academic-course-fields input.n{width:100%}
+.academic-semesters-heading{margin:28px 0 12px}
+.academic-semester-heading{display:flex;gap:16px;align-items:center;justify-content:space-between}
+.academic-semester-heading h4{min-width:0;margin:0;font:700 19px Georgia,"Iowan Old Style",serif;overflow-wrap:anywhere}
+.semester-gpa{flex-shrink:0;margin:0;text-align:right}
+.semester-gpa span{display:block;font-size:12px;color:var(--mut)}
+.semester-gpa b{font:700 26px Georgia,"Iowan Old Style",serif;color:var(--pri);font-variant-numeric:tabular-nums}
+.academic-semester-totals{display:flex;flex-wrap:wrap;gap:12px 28px;margin:16px 0;padding-bottom:16px;border-bottom:1px solid var(--line)}
+.academic-semester-totals div{min-width:0}
+.academic-semester-totals dt{font-size:12px;color:var(--mut)}
+.academic-semester-totals dd{margin:2px 0 0;font-weight:700;overflow-wrap:anywhere}
+.academic-semester .course-row{align-items:center}
+.academic-semester-totals+.course-row{border-top:0}
+.academic-semester .academic-delete{min-height:44px;flex-shrink:0;padding:7px 12px;border:1px solid var(--bad);border-radius:var(--radius-control);background:transparent;color:var(--bad);font:650 13px system-ui,"Segoe UI",sans-serif}
+.academic-delete:hover{background:color-mix(in srgb,var(--bad) 8%,var(--surface))}
+.academic-policy-note{margin:16px 0 0;font-size:13px}
+.academic-planner{margin-top:32px;padding:24px}
+.academic-planner h2{margin-bottom:8px}
+.academic-planner>.row{gap:16px}
+.academic-planner input.n{width:100%;font-variant-numeric:tabular-nums}
+.academic-overview :is(input,select,button,summary),.academic-planner input{scroll-margin-top:88px;scroll-margin-bottom:100px}
+.academic-result{padding:20px;border:1px solid var(--line);border-left:4px solid var(--pri);border-radius:var(--radius-control);background:var(--surface);overflow-wrap:anywhere}
+.academic-result[data-state=unreachable],.academic-result[data-state=not-met-no-future],.academic-result[data-state=invalid]{border-left-color:var(--bad)}
+.academic-result h3{margin:0 0 10px;color:var(--ink)}
+.academic-result p{margin:8px 0}
+.academic-requirement{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px 16px}
+.academic-requirement span{font-size:13px;color:var(--mut)}
+.academic-requirement strong{font:700 32px Georgia,"Iowan Old Style",serif;color:var(--pri);font-variant-numeric:tabular-nums}
+.academic-input-error{color:var(--bad);font-weight:650}
+.cgpa-range{margin:20px 0 0;padding-top:16px;border-top:1px solid var(--line)}
+.cgpa-range figcaption{font-size:14px;font-weight:700}
+.cgpa-range-plot{padding-top:30px}
+.cgpa-range-track{position:relative;height:8px;margin:0 9px;background:var(--line);border-radius:999px}
+.cgpa-range-fill{position:absolute;top:0;height:8px;background:var(--pri);border-radius:999px}
+.cgpa-range-end{position:absolute;top:-3px;width:14px;height:14px;transform:translateX(-50%);border:2px solid var(--surface);border-radius:50%;background:var(--pri)}
+.cgpa-target-marker{position:absolute;top:-23px;width:13px;height:13px;transform:translateX(-50%) rotate(45deg);background:var(--chip-ink);border:1px solid var(--surface)}
+.cgpa-range-axis{display:flex;justify-content:space-between;margin-top:10px;color:var(--mut);font-size:12px;font-variant-numeric:tabular-nums}
+.cgpa-range-legend{display:flex;gap:8px 20px;flex-wrap:wrap;margin:12px 0}
+.cgpa-range-legend>span{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mut)}
+.range-key{display:inline-block;width:20px;height:5px;border-radius:999px;background:var(--pri)}
+.target-key{display:inline-block;width:9px;height:9px;transform:rotate(45deg);background:var(--chip-ink);margin:0 5px}
+.cgpa-range-values{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 20px;font-size:13px}
+.cgpa-range-values p:last-child{grid-column:1/-1}
+.cgpa-range-note{font-size:12px}
+.academic-planner .academic-planner-assumptions{margin:16px 0 0;font-size:13px}
+.academic-sr-only{position:absolute!important;width:1px;height:1px;padding:0!important;margin:-1px!important;clip-path:inset(50%);overflow:hidden;white-space:nowrap;border:0}
+@media(max-width:900px){.academic-course-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.academic-course-fields>.btn{justify-self:start}.academic-stats .stat-card{padding:14px}}
+@media(max-width:520px){
+  .academic-stats{gap:10px}.academic-stats .stat-card{padding:12px}.academic-stats .stat-card b{font-size:27px}
+  .academic-stats .stat-card span{font-size:12px}.academic-stats small{font-size:11px}
+  .academic-scale summary{padding:12px 14px}.academic-scale summary .mut{flex-basis:100%;order:1}.academic-scale-content{padding:0 10px 2px}
+  .academic-course-entry,.academic-planner{padding:16px}.academic-course-fields{grid-template-columns:minmax(0,1fr)}.academic-course-fields>.btn{justify-self:stretch}
+  .academic-semester-heading{align-items:flex-start}.academic-semester-heading h4{font-size:17px}.semester-gpa b{font-size:24px}
+  .academic-semester .course-row .grow{flex-basis:100%}.academic-semester .course-grade{margin-right:auto}
+  .academic-result{padding:14px}.academic-requirement strong{font-size:30px}.cgpa-range-values{grid-template-columns:minmax(0,1fr)}
+}
 .timetable-import input[type=checkbox]{width:24px;height:24px;vertical-align:middle;margin:10px}
 .import-drop{padding:24px;margin:16px 0;border:2px dashed var(--line);border-radius:var(--radius-card)}
 .import-session{min-inline-size:0;margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:var(--radius-control)}
