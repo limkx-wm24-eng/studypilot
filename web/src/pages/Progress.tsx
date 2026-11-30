@@ -4,8 +4,9 @@ import type { UpdateUser, UserUpdateSource } from '../useUserSession';
 import type { Store } from '../store';
 import type { Tab } from '../util';
 import { CALENDAR_LABEL, SEMESTERS, currentSemester, kind, phase, teachingEnd } from '../calendar';
-import { calculateCgpa, calculateGpa, neededAverage } from '../gradeCalc';
-import { LETTER_GRADES, type LetterGrade } from '../gradeScale';
+import { calculateCgpa, calculateGpa, neededAverage, numericInput } from '../gradeCalc';
+import { GRADE_SCALE, LETTER_GRADES, SCALE_NAME, isCourseCredit, COURSE_CREDIT_ERROR, type LetterGrade } from '../gradeScale';
+import AcademicTarget from '../AcademicTarget';
 import { dayDifference } from '../dateOnly';
 import EmptyState from '../EmptyState';
 import { showToast } from '../toast';
@@ -21,9 +22,10 @@ const weekLabel = (start: string, weeks: number, today: string) => {
 
 export default function Progress({ classes, tasks, summary, courses, addCourse, patchCourse, removeCourse, isPending, loads, today, user, updateUser, saving, isUserPending, go }: Props) {
   const [targets, setTargets] = useState<Record<string, number>>({});
-  const [courseForm, setCourseForm] = useState({ semesterLabel: 'Semester 1', courseName: '', creditHours: 3, grade: '' });
-  const [cgpaTarget, setCgpaTarget] = useState(3.5);
-  const [futureCredits, setFutureCredits] = useState(20);
+  const [courseForm, setCourseForm] = useState({ semesterLabel: 'Semester 1', courseName: '', creditHours: '3', grade: '' });
+  const [courseError, setCourseError] = useState('');
+  const [cgpaTarget, setCgpaTarget] = useState('3.5');
+  const [futureCredits, setFutureCredits] = useState('20');
   const [semesterDraft, setSemesterDraft] = useState({ semesterStart: user.semesterStart, semesterWeeks: user.semesterWeeks });
   const [settingsError, setSettingsError] = useState('');
   const alive = useRef(true);
@@ -47,24 +49,27 @@ export default function Progress({ classes, tasks, summary, courses, addCourse, 
   return (
     <>
       <h2>CGPA tracker</h2>
-      <p className="hint">Uses the official TAR UMT grade points. GPA and CGPA are shown to four decimal places.</p>
-      <form className="row" onSubmit={async (event) => { event.preventDefault(); if (await addCourse({ ...courseForm, creditHours: Number(courseForm.creditHours), grade: courseForm.grade ? courseForm.grade as LetterGrade : null })) setCourseForm({ ...courseForm, courseName: '' }); }}>
+      <p className="hint">{SCALE_NAME}. GPA and CGPA are shown to four decimal places. Actual university regulations may differ. These are academic planning estimates, not official transcripts. Repeat attempts, excluded courses and institutional rounding policies are not modeled.</p>
+      <p className="hint">{LETTER_GRADES.map((grade) => `${grade} = ${GRADE_SCALE[grade].toFixed(4)}`).join('; ')}. F contributes zero points and its credits count. Not yet is ungraded and excluded.</p>
+      <form className="row" onSubmit={async (event) => { event.preventDefault(); const creditHours = numericInput(courseForm.creditHours); if (!isCourseCredit(creditHours)) { setCourseError(COURSE_CREDIT_ERROR); return; } setCourseError(''); if (await addCourse({ ...courseForm, creditHours, grade: courseForm.grade ? courseForm.grade as LetterGrade : null })) setCourseForm({ ...courseForm, courseName: '' }); }}>
         <fieldset className="app-content row" disabled={isPending('addCourse')} aria-busy={isPending('addCourse')}>
         <label>Semester<input required maxLength={40} value={courseForm.semesterLabel} onChange={(event) => setCourseForm({ ...courseForm, semesterLabel: event.target.value })} /></label>
         <label>Course name<input required maxLength={80} value={courseForm.courseName} onChange={(event) => setCourseForm({ ...courseForm, courseName: event.target.value })} /></label>
-        <label>Credit hours<input className="n" type="number" min={0.5} max={12} step={0.5} value={courseForm.creditHours} onChange={(event) => setCourseForm({ ...courseForm, creditHours: Number(event.target.value) })} /></label>
-        <label>Grade<select value={courseForm.grade} onChange={(event) => setCourseForm({ ...courseForm, grade: event.target.value })}><option value="">Not yet</option>{LETTER_GRADES.map((grade) => <option key={grade}>{grade}</option>)}</select></label>
+        <label>Credit hours<input className="n" type="number" min={0} max={12} step="any" aria-invalid={!!courseError} aria-describedby={courseError ? 'course-credit-error' : undefined} value={courseForm.creditHours} onChange={(event) => { setCourseForm({ ...courseForm, creditHours: event.target.value }); setCourseError(isCourseCredit(numericInput(event.target.value)) ? '' : COURSE_CREDIT_ERROR); }} /></label>
+        <label>Grade<select aria-label="Grade" value={courseForm.grade} onChange={(event) => setCourseForm({ ...courseForm, grade: event.target.value })}><option value="">Not yet</option>{LETTER_GRADES.map((grade) => <option key={grade}>{grade}</option>)}</select></label>
         <button className="btn">Add course</button>
         </fieldset>
       </form>
-      <div className="stats cgpa-stats"><div><b>{cgpa.gpa?.toFixed(4) ?? '—'}</b><span>cumulative CGPA</span></div><div><b>{cgpa.credits}</b><span>graded credit hours</span></div></div>
+      {courseError && <p id="course-credit-error" role="alert">{courseError}</p>}
+      {cgpa.status === 'invalid' && <p role="alert">Academic calculation unavailable: {cgpa.error}</p>}
+      <div className="stats cgpa-stats"><div><b>{cgpa.gpa?.toFixed(4) ?? '—'}</b><span>cumulative CGPA</span></div><div><b>{cgpa.credits ?? '—'}</b><span>graded credit hours</span></div></div>
       {semesters.map((semester) => {
         const rows = courses.filter((course) => course.semesterLabel === semester);
         const gpa = calculateGpa(rows);
         return <section className="grade" key={semester}><h3>{semester} <span className="mut">GPA {gpa.gpa?.toFixed(4) ?? '—'}</span></h3>{rows.map((course) => <div className="course-row" key={course.id}><span className="grow"><b>{course.courseName}</b><br /><span className="mut">{course.creditHours} credit hours</span></span><label className="course-grade">Grade<select value={course.grade ?? ''} aria-label={`Grade for ${course.courseName}`} onChange={(event) => patchCourse(course.id, { grade: event.target.value ? event.target.value as LetterGrade : null })}><option value="">Not yet</option>{LETTER_GRADES.map((grade) => <option key={grade}>{grade}</option>)}</select></label><button className="x" aria-label={`Delete ${course.courseName}`} onClick={() => removeCourse(course.id)}>Delete</button></div>)}</section>;
       })}
       {!courses.length && <EmptyState>Add completed courses to calculate your GPA and CGPA.</EmptyState>}
-      <section className="note calculator"><h3>What do I need?</h3><div className="row"><label>Target CGPA<input className="n" type="number" min={0} max={4} step={0.0001} value={cgpaTarget} onChange={(event) => setCgpaTarget(Number(event.target.value))} /></label><label>More credit hours<input className="n" type="number" min={1} step={0.5} value={futureCredits} onChange={(event) => setFutureCredits(Number(event.target.value))} /></label></div>{need.needed === null ? <p>Add at least one graded course and future credit hours to calculate this.</p> : need.reachable ? <p>To reach {cgpaTarget.toFixed(4)}, you need an average grade point of <b>{need.needed.toFixed(4)}</b> over the next {futureCredits} credit hours.</p> : <p>Not reachable: you would need an average grade point of {need.needed.toFixed(4)} over the next {futureCredits} credit hours. The TAR UMT maximum is 4.0000.</p>}</section>
+      <section className="note calculator"><h3>What do I need?</h3><div className="row"><label>Minimum desired CGPA<input className="n" type="number" min={0} max={4} step="any" value={cgpaTarget} onChange={(event) => setCgpaTarget(event.target.value)} /></label><label>Future GPA-bearing credits<input className="n" type="number" min={0} step="any" value={futureCredits} onChange={(event) => setFutureCredits(event.target.value)} /></label></div><AcademicTarget result={need} /><p className="hint">Future credits are additional GPA-bearing credits with grade points from 0 to 4. Previous attempts are not replaced. Passing compulsory courses and graduation requirements are separate.</p></section>
 
       <h2 style={{ marginTop: 32 }}>Task grades</h2>
       <p className="hint">Enter a grade (%) on your tasks to see your average per class and what you still need to hit your target. Every task counts equally.</p>

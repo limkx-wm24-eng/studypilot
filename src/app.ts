@@ -17,6 +17,7 @@ import { ingressBoundary, loadIngressConfig, type IngressConfig } from './ingres
 import { AbuseUnavailable } from './abuseStore.js';
 import type { LoginLimiter } from './loginLimits.js';
 import { PolicyRejected, type AuthPolicies } from './authPolicies.js';
+import { LETTER_GRADES, isCourseCredit, COURSE_CREDIT_ERROR } from './academic/gradeScale.js';
 
 const TYPES = ['Assignment', 'Homework', 'Exam', 'Project', 'Others'] as const;
 const PRIORITIES = ['Low', 'Medium', 'High', 'Urgent'] as const;
@@ -27,10 +28,9 @@ const taskBody = z.object({
   classId: z.string().min(1).max(64), type: z.enum(TYPES), name: singleLineText.min(1).max(60),
   priority: z.enum(PRIORITIES), status: z.enum(STATUSES), due: calendarDate, grade: z.number().min(0).max(100).nullable(),
 });
-const GRADES = ['A', 'A−', 'B+', 'B', 'B−', 'C+', 'C'] as const;
 const courseBody = z.object({
   semesterLabel: singleLineText.min(1).max(40), courseName: singleLineText.min(1).max(80),
-  creditHours: z.number().positive().max(12), grade: z.enum(GRADES).nullable(),
+  creditHours: z.number().refine(isCourseCredit, COURSE_CREDIT_ERROR), grade: z.enum(LETTER_GRADES).nullable(),
 });
 const CLASS_COLS = { name: 'name', color: 'color' };
 const TASK_COLS = { classId: 'class_id', type: 'type', name: 'name', priority: 'priority', status: 'status', due: 'due', grade: 'grade' };

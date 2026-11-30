@@ -12,6 +12,7 @@ for (const name of ['AUTH_WORK_PER_MINUTE', 'AUTH_WORK_PER_CLIENT_MINUTE', 'AUTH
 env.AUTH_WORK_PENDING = '64';
 // Exercise migrations, imports and security regressions on isolated PostgreSQL schemas.
 for (const args of [
+  ['test/academicCourses.test.ts'],
   ['test/migrations.test.ts', 'test/migrationReliability.test.ts'],
   ['--test-name-pattern=timetable import|database rejects', 'test/api.test.ts'],
   ['test/securityReview.test.ts', 'test/securityFixes.test.ts', 'test/stage2Auth.test.ts'],
