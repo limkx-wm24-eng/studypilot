@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fork } from 'node:child_process';
 import { migrate, openDb, type Database } from '../src/db.js';
 import { openTestDb, openTestPeer, testDialect } from './support/database.ts';
+import { syntheticCreditObservation } from './support/creditObservation.ts';
 
 const source010 = await readFile(new URL('../migrations/010_class_name_limit.sqlite.sql', import.meta.url), 'utf8');
 const repair = await readFile(new URL('../migrations/012_class_name_guard_repair.sqlite.sql', import.meta.url), 'utf8');
@@ -30,6 +31,7 @@ async function seed(db: Database) {
   await db.run('INSERT INTO slots(id,class_id,kind,weekday,start_time,end_time) VALUES(?,?,?,?,?,?)', [slot,klass,'Lecture',1,'09:00','10:00']);
   await db.run('INSERT INTO attendance(slot_id,date,status) VALUES(?,?,?)', [slot,'2026-11-02','present']);
   await db.run('INSERT INTO courses(id,user_id,semester_label,course_name,credit_hours,grade) VALUES(?,?,?,?,?,?)', [randomUUID(),user,'Synthetic semester','Synthetic course',3,'A']);
+  if (testDialect === 'postgres') await syntheticCreditObservation(db);
   return { user, klass };
 }
 async function guards(db: Database, ids: { user: string; klass: string }) {
@@ -157,7 +159,7 @@ if(testDialect==='postgres') {
       assert.equal(pids.size,2);assert.equal(arrivals,2);assert.equal(ddl,1);
       if(before!==undefined)assert.equal(await snapshot(db),before);
       else for(const table of ['users','classes','tasks','slots','attendance','courses'])assert.deepEqual(await db.all(`SELECT * FROM ${table}`),[]);
-      const ledger=await db.all('SELECT id FROM schema_migrations');assert.equal(ledger.length,13);assert.equal(new Set(ledger.map(row=>row.id)).size,13);
+      const ledger=await db.all('SELECT id FROM schema_migrations');assert.equal(ledger.length,14);assert.equal(new Set(ledger.map(row=>row.id)).size,14);
       if(ids)await guards(db,ids);
     }finally{await peer?.close();await db.close();}
   });
@@ -173,7 +175,7 @@ if(testDialect==='postgres') {
         });return{child,ready:ready.promise,started};
       };
       const a=spawn(),b=spawn();await Promise.race([Promise.all([a.ready,b.ready]),Promise.all([a.started,b.started])]);a.child.send('go');b.child.send('go');
-      const outcomes=await Promise.all([a.started,b.started]);assert.notEqual(outcomes[0].pid,outcomes[1].pid);assert.deepEqual(outcomes.map(x=>x.entries),[13,13]);
+      const outcomes=await Promise.all([a.started,b.started]);assert.notEqual(outcomes[0].pid,outcomes[1].pid);assert.deepEqual(outcomes.map(x=>x.entries),[14,14]);
       await Promise.all(children.map(child=>new Promise<void>(done=>{if(child.exitCode!==null)done();else child.once('exit',()=>done());})));
     }finally{for(const child of children)if(child.exitCode===null)child.kill();await db.close();}
   });
@@ -199,14 +201,14 @@ if(testDialect==='postgres') {
       const accelerated=wrap(peer,tx=>({...tx,exec:sql=>tx.exec(sql.startsWith('SET LOCAL lock_timeout')?"SET LOCAL lock_timeout = '100ms'; SET LOCAL statement_timeout = '2s'":sql)}));
       await assert.rejects(migrate(accelerated,'postgres'),(error:any)=>error.code==='55P03');
       assert.deepEqual(await peer.all('SELECT id FROM schema_migrations'),[]);
-      release.resolve();await holding;await migrate(peer,'postgres');assert.equal((await peer.all('SELECT id FROM schema_migrations')).length,13);
+      release.resolve();await holding;await migrate(peer,'postgres');assert.equal((await peer.all('SELECT id FROM schema_migrations')).length,14);
     }finally{release.resolve();await holding;await peer.close();await db.close();}
   });
   test('R-03 advisory locks do not serialize unrelated disposable schemas',async()=>{
     const first=await openTestDb(0),second=await openTestDb(0),locked=barrier(),release=barrier();
     const holding=first.transaction(async tx=>{await tx.get("SELECT pg_advisory_xact_lock(hashtext('studypilot:migrations:' || current_database()), hashtext(current_schema()))");locked.resolve();await release.promise;});
     await locked.promise;
-    try{await migrate(second,'postgres');assert.equal((await second.all('SELECT id FROM schema_migrations')).length,13);}
+    try{await migrate(second,'postgres');assert.equal((await second.all('SELECT id FROM schema_migrations')).length,14);}
     finally{release.resolve();await holding;await second.close();await first.close();}
   });
   test('R-03 terminating a migration process rolls back DDL/history and releases its lock',async()=>{

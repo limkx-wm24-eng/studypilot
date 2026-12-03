@@ -2,6 +2,7 @@
 process.env.DATABASE_URL = '';
 process.env.DB_PATH = ':memory:';
 process.env.STUDYPILOT_TEST_POSTGRES = '';
+process.env.COURSE_CREDIT_LEGACY_OBSERVATION_FILE = '';
 process.env.INGRESS_MODE = 'direct';
 process.env.TRUSTED_PROXY_CIDRS = '';
 process.env.AUTH_RATE_LIMIT_KEY = '17'.repeat(32); // Public synthetic fixture, never production configuration.

@@ -14,6 +14,7 @@ const HISTORICAL_ROLLBACK_COMMIT='14614752e81f6e4d6a78f93210b9eb7c9c447939';
 const OLD_MAIN='ac4f510258ffe95203d153d6eefd285b5ed77d3e';
 const repo=fileURLToPath(new URL('../',import.meta.url));
 const artifacts=mkdtempSync(join(tmpdir(),'studypilot-rollback-'));
+const creditObservations=join(artifacts,'credit-observations');mkdirSync(creditObservations);
 const prefix=`studypilot-rollback-${randomUUID().replaceAll('-','').slice(0,12)}`;
 const network=`${prefix}-network`,pg=`${prefix}-pg`,volume=`${prefix}-sqlite`,app=`${prefix}-app`;
 const writerVolume=`${prefix}-writer-sqlite`;
@@ -46,6 +47,8 @@ const settings=dialect=>{
   return {env:{...process.env,DATABASE_URL:dialect==='postgres'?url.toString():''},args:[
     '--network',dialect==='postgres'?network:'none','--env','DATABASE_URL','--env','NODE_ENV=production','--env','INGRESS_MODE=direct','--env','TRUSTED_PROXY_CIDRS=','--env',`AUTH_RATE_LIMIT_KEY=${'17'.repeat(32)}`,...syntheticPolicyDockerArgs,'--env','MAIL_API_KEY=','--env','MAIL_PROVIDER=brevo','--env','DB_PATH=/data/studypilot.db','--env','STUDYPILOT_ROLLBACK_FIXTURE=1',
     '--mount',`type=bind,source=${support},target=/review,readonly`,
+    '--mount',`type=bind,source=${creditObservations},target=/credit-observations`,
+    '--env',`COURSE_CREDIT_LEGACY_OBSERVATION_FILE=/credit-observations/${activeScenario}-${dialect}.json`,
     ...(dialect==='sqlite'?['--mount',`type=volume,source=${activeScenario==='historical'?volume:activeScenario==='policy'?policyVolume:activeScenario==='durable'?durableVolume:writerVolume},target=/data`]:[]),
   ]};
 };
@@ -87,7 +90,7 @@ const actualHandoff=async(dialect,writer,p1a,obsolete)=>{
   reset('new@example.test',newCookie);newCookie=login('new@example.test');
   const before=snapshot();assert.ok(before.records['new@example.test'].checksum!==preReset.records['new@example.test'].checksum);
   for(const email of ['new@example.test',...upgraded])assert.equal(before.records[email].profile,'stronger');
-  assert.equal(before.records['dormant@example.test'].profile,'older');assert.equal(before.ledger.length,13);
+  assert.equal(before.records['dormant@example.test'].profile,'older');assert.equal(before.ledger.length,dialect==='postgres'?14:13);
   rpc({op:'guards',klass:fixture.klass});
   const strongRecord=rpc({op:'record',email:'new@example.test'}).stored;
   // Never attach a p=5 database to the obsolete application: this process only
@@ -138,7 +141,7 @@ const durableHandoff=async(dialect,writer,recovery)=>{
   for(let i=0;i<5;i++)assert.equal(request('/api/auth/login','POST',{email:'new@example.test',password:'incorrect-synthetic'}).status,i===4?429:401);
   assert.equal(request('/api/auth/login','POST',{email:'new@example.test',password:'synthetic-recovery-123'}).status,429);
   rpc({op:'abuse-pending'});
-  const before=snapshot(),security=rpc({op:'abuse-snapshot'});assert.equal(before.ledger.length,13);assert.equal(security.pending,1);
+  const before=snapshot(),security=rpc({op:'abuse-snapshot'});assert.equal(before.ledger.length,dialect==='postgres'?14:13);assert.equal(security.pending,1);
   assert.equal(before.records['new@example.test'].profile,'stronger');rpc({op:'guards',klass:fixture.klass});stopApp();
   phase=`${dialect}: immutable P2-A recovery`;await launch(recovery,dialect);
   const old=snapshot();assert.deepEqual(old.ledger,before.ledger);assert.equal(old.dataChecksum,before.dataChecksum);
@@ -174,7 +177,7 @@ const policyHandoff=async(dialect,writer,recovery)=>{
   for(let i=0;i<5;i++)assert.equal(request('/api/auth/login','POST',{email:'new@example.test',password:'incorrect-synthetic'}).status,i===4?429:401);
   assert.deepEqual(rpc({op:'policy-seed'}),{seeded:true,obsoleteTokensRemoved:2});
   assert.equal(request('/api/auth/confirm-email-change','POST',{}).status,429);
-  const before=snapshot(),security=rpc({op:'policy-snapshot'});assert.equal(before.ledger.length,13);assert.equal(security.pending,1);rpc({op:'guards',klass:fixture.klass});stopApp();
+  const before=snapshot(),security=rpc({op:'policy-snapshot'});assert.equal(before.ledger.length,dialect==='postgres'?14:13);assert.equal(security.pending,1);rpc({op:'guards',klass:fixture.klass});stopApp();
   phase=`${dialect}: immutable P2-B1 recovery`;await launch(recovery,dialect);
   const old=snapshot();assert.deepEqual(old.ledger,before.ledger);assert.equal(old.dataChecksum,before.dataChecksum);assert.deepEqual(rpc({op:'policy-snapshot'}),security);
   assert.equal(request('/api/auth/login','POST',{email:'new@example.test',password:'synthetic-recovery-123'}).status,429,'Durable login must remain enforced during P2-B1 recovery');
@@ -269,6 +272,8 @@ try{
   activeScenario='writer';for(const dialect of ['sqlite','postgres'])await actualHandoff(dialect,writer,candidate,rollback);
   activeScenario='durable';for(const dialect of ['sqlite','postgres'])await durableHandoff(dialect,writer,p2a);
   activeScenario='policy';for(const dialect of ['sqlite','postgres'])await policyHandoff(dialect,writer,p2b1);
+  phase='grade-compatible academic recovery';
+  execFileSync(process.execPath,[join(repo,'scripts/test-academic-recovery.mjs')],{cwd:repo,stdio:'inherit'});
   console.log(`Recovery evidence: ${artifacts}`);
 }catch{
   process.exitCode=1;console.error(`Recovery verification failed during ${phase}. Private RPC responses suppressed. Evidence: ${artifacts}`);

@@ -3,6 +3,8 @@
 import { randomBytes, randomUUID, scryptSync, scrypt, createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { openDb } from '/app/dist/db.js';
+import { existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 
 assert.equal(process.env.STUDYPILOT_ROLLBACK_FIXTURE,'1');
 if(process.env.DATABASE_URL){const url=new URL(process.env.DATABASE_URL);assert.match(url.hostname,/^studypilot-rollback-[a-f0-9]+-pg$/);assert.match(url.pathname,/test/);}
@@ -21,7 +23,7 @@ try{
     const {checkPassword}=await import('/app/dist/passwords.js');
     result={verified:await checkPassword('synthetic-recovery-123',command.stored)};
   }else{
-    db=await openDb(process.env.DB_PATH,{migrationsThrough:command.op==='seed'?9:undefined});
+    db=await openDb(process.env.DB_PATH,{migrationsThrough:command.op==='seed'?9:command.op==='academic-seed'?14:undefined});
     if(command.op==='seed'){
       const ids={};
       const accounts=[['legacy',16384,false],['rollback-legacy',16384,false],['rollback-older',8192,true],...(command.writerScenario?[['writer-current',16384,true],['recovery-weak',16384,true],['dormant',8192,true]]:[])];
@@ -36,7 +38,15 @@ try{
       await db.run('INSERT INTO slots(id,class_id,kind,weekday,start_time,end_time) VALUES(?,?,?,?,?,?)',[slot,klass,'Lecture',1,'09:00','10:00']);
       await db.run('INSERT INTO attendance(slot_id,date,status) VALUES(?,?,?)',[slot,'2026-11-02','present']);
       await db.run('INSERT INTO courses(id,user_id,semester_label,course_name,credit_hours,grade) VALUES(?,?,?,?,?,?)',[course,ids.legacy,'Synthetic semester','Synthetic legacy course',3,'A']);
+      if(process.env.DATABASE_URL&&existsSync('/app/dist/creditStorage.js')){
+        const {observeLegacyCredits,LEGACY_CREDIT_CHECKPOINT}=await import('/app/dist/creditStorage.js');
+        const observation=await db.transaction(async tx=>{await tx.exec('LOCK TABLE courses IN SHARE MODE');return observeLegacyCredits(tx);});
+        await writeFile(process.env.COURSE_CREDIT_LEGACY_OBSERVATION_FILE,JSON.stringify({...observation,legacyCheckpoint:LEGACY_CREDIT_CHECKPOINT,verificationReference:'synthetic-recovery-profile-1'}));
+      }
       result={klass,task,slot,course};
+    }else if(command.op.startsWith('academic-')){
+      const {academicProbe}=await import('/review/academicRecoveryProbe.mjs');
+      result=await academicProbe(command,db);
     }else if(command.op==='reset-token'){
       const user=await db.get('SELECT id FROM users WHERE email=?',[command.email]);assert.ok(user);
       const token=randomBytes(32).toString('base64url'),now=Date.now();

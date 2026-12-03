@@ -102,7 +102,7 @@ test(`Q2-C migrations (${testDialect}): fresh and existing-010 paths apply once 
     try {
       await migrate(db, testDialect);
       const ledger = await db.all('SELECT id, applied_at FROM schema_migrations ORDER BY id');
-      assert.equal(ledger.length, 13);
+      assert.equal(ledger.length, testDialect === 'postgres' ? 14 : 13);
       assert.equal(ledger.filter((row) => row.id === migration).length, testDialect === 'postgres' ? 1 : 0);
       await migrate(db, testDialect); assert.deepEqual(await db.all('SELECT id, applied_at FROM schema_migrations ORDER BY id'), ledger);
       if (testDialect === 'postgres') {

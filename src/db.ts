@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Pool, type PoolClient } from 'pg';
+import { CREDIT_MIGRATION, prepareCreditMigration } from './creditStorage.js';
 
 export type DbValue = SQLInputValue;
 export type DbRow = Record<string, unknown>;
@@ -128,6 +129,28 @@ class PostgresDatabase implements Database {
   readonly dialect = 'postgres' as const;
   constructor(private readonly pool: Pool) {}
 
+  private async connect(): Promise<PoolClient> {
+    const client = await this.pool.connect();
+    let connectionError: Error | undefined;
+    const onError = (error: Error) => { connectionError = error; };
+    client.on('error', onError);
+    try { await verifyPostgresPrecision(client); if (connectionError) throw connectionError; return client; }
+    catch (error) { client.release(true); throw error; }
+    finally { client.removeListener('error', onError); }
+  }
+
+  private async use<T>(operation: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.connect();
+    let failed = false;
+    let rejectConnection!: (error: Error) => void;
+    const connectionLost = new Promise<never>((_, reject) => { rejectConnection = reject; });
+    const onError = (error: Error) => { failed = true; rejectConnection(error); };
+    client.on('error', onError);
+    try { return await Promise.race([operation(client), connectionLost]); }
+    catch (error) { failed = true; throw error; } // Match pg Pool.query's discard-on-error behavior.
+    finally { client.removeListener('error', onError); client.release(failed); }
+  }
+
   private query(client: Pool | PoolClient, sql: string, values: readonly DbValue[] = []) {
     let index = 0;
     // Route SQL uses one neutral placeholder syntax; only this adapter knows PostgreSQL uses $1, $2, ... .
@@ -136,22 +159,24 @@ class PostgresDatabase implements Database {
   }
 
   async all<T extends DbRow>(sql: string, values: readonly DbValue[] = []): Promise<T[]> {
-    return (await this.query(this.pool, sql, values)).rows as T[];
+    return this.use(async client => (await this.query(client, sql, values)).rows as T[]);
   }
 
   async get<T extends DbRow>(sql: string, values: readonly DbValue[] = []): Promise<T | undefined> {
-    return (await this.query(this.pool, sql, values)).rows[0] as T | undefined;
+    return this.use(async client => (await this.query(client, sql, values)).rows[0] as T | undefined);
   }
 
   async run(sql: string, values: readonly DbValue[] = []): Promise<{ changes: number }> {
-    return { changes: (await this.query(this.pool, sql, values)).rowCount ?? 0 };
+    return this.use(async client => ({ changes: (await this.query(client, sql, values)).rowCount ?? 0 }));
   }
 
   async exec(sql: string): Promise<void> {
-    await this.pool.query(sql);
+    await this.use(async client => { await client.query(sql); });
   }
 
   async transaction<T>(operation: (db: Database) => Promise<T>, options?: TransactionOptions): Promise<T> {
+    // New clients are initialized by onConnect. Reused-client verification below
+    // belongs inside the existing checked-out transaction deadline.
     const client = await this.pool.connect();
     let released = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -171,6 +196,8 @@ class PostgresDatabase implements Database {
     };
     try {
       const work = async () => {
+        try { await verifyPostgresPrecision(client); }
+        catch (error) { discard(); throw error; }
         await client.query('BEGIN');
         if (options) await client.query("SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $1, true)", [`${options.timeoutMs}ms`]);
         const result = await operation(transactionDb);
@@ -257,6 +284,7 @@ export async function migrate(db: Database, dialect: 'sqlite' | 'postgres', thro
         await transaction.exec('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)');
         for (const { file, sql } of sources) {
           if (await transaction.get('SELECT id FROM schema_migrations WHERE id = ?', [file])) continue;
+          if (dialect === 'postgres' && file === CREDIT_MIGRATION) await prepareCreditMigration(transaction);
           if (dialect === 'sqlite') await prepareSqliteGuards(transaction, file, sql);
           if (dialect !== 'sqlite' || !await existingLegacyColumn(transaction, file)) await transaction.exec(sql);
           await transaction.run('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', [file, Date.now()]);
@@ -273,10 +301,25 @@ export async function migrate(db: Database, dialect: 'sqlite' | 'postgres', thro
   }
 }
 
+async function verifyPostgresPrecision(client: PoolClient): Promise<void> {
+  const result = await client.query(precisionQuery('SHOW extra_float_digits'));
+  if (result.rows[0]?.extra_float_digits !== '1') throw new Error('P5_CREDIT_PROFILE_INCOMPATIBLE: PostgreSQL connection requires extra_float_digits=1.');
+}
+
+// Supported by installed pg; its QueryConfig typings omit the per-query timeout.
+const precisionQuery = (text: string) => ({ text, query_timeout: 5_000 });
+
 export async function openDb(path = ':memory:', options: { databaseUrl?: string; migrationsThrough?: number } = {}): Promise<Database> {
   const databaseUrl = options.databaseUrl ?? process.env.DATABASE_URL;
   const database = databaseUrl
-    ? new PostgresDatabase(new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 5_000 }).on('error', () => {
+    ? new PostgresDatabase(new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 5_000,
+      // pg 8.23 awaits this supported hook before making a new/replacement client
+      // available. Its rejected promise prevents checkout; no async event race.
+      onConnect: async client => {
+        await client.query(precisionQuery('SET extra_float_digits = 1'));
+        await verifyPostgresPrecision(client as PoolClient);
+      },
+    }).on('error', () => {
       // Idle failed clients are removed by pg. Active requests report bounded,
       // generic failures; never log connection details or crash on an idle event.
     }))

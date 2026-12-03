@@ -41,9 +41,11 @@ test(`P2-B2 (${testDialect}): fresh/populated 014 is additive, atomic, repeatabl
     const snapshot=async()=>Object.fromEntries(await Promise.all(tables.map(async table=>[table,await db.all(`SELECT * FROM ${table} ORDER BY 1`)])));
     const before=await snapshot();
     const faulty:Database={...db,dialect:db.dialect,all:db.all.bind(db),get:db.get.bind(db),run:db.run.bind(db),exec:db.exec.bind(db),close:async()=>{},transaction:(op,options)=>db.transaction(tx=>op({...tx,run:async(sql,values=[])=>{if(sql.startsWith('INSERT INTO schema_migrations')&&String(values[0]).startsWith('014_'))throw new Error('Synthetic 014 interruption');return tx.run(sql,values);}}),options)};
-    await assert.rejects(migrate(faulty,testDialect),/Synthetic 014/);assert.deepEqual(await snapshot(),before);
+    await assert.rejects(migrate(faulty,testDialect,14),/Synthetic 014/);assert.deepEqual(await snapshot(),before);
     assert.equal(await db.get(testDialect==='postgres'?"SELECT tablename AS name FROM pg_tables WHERE schemaname=current_schema() AND tablename='auth_policy_keys'":"SELECT name FROM sqlite_master WHERE name='auth_policy_keys'"),undefined);
-    await migrate(db,testDialect);await migrate(db,testDialect);
+    // This regression isolates 014; current initialization and 015 have their
+    // own full-ledger/atomic-preservation coverage.
+    await migrate(db,testDialect,14);await migrate(db,testDialect,14);
     const after=await snapshot();assert.equal(after.schema_migrations.length,before.schema_migrations.length+1);delete before.schema_migrations;delete after.schema_migrations;assert.deepEqual(after,before);
     await policies(db).initialize();assert.equal((await db.all("SELECT id FROM schema_migrations WHERE id LIKE '014_%'")).length,1);
     await assert.rejects(db.run('INSERT INTO classes(id,user_id,name,color) VALUES(?,?,?,?)',[randomUUID(),'missing','Synthetic','#123456']));
